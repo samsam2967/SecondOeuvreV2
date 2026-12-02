@@ -6,6 +6,7 @@ import { uid } from "../utils/id";
 import { analyzeVmc, DIAMS, deviceFlow, emptyVmcPlan, type Status } from "../utils/vmcPlan";
 import { autoVmcLayout } from "../utils/vmcAuto";
 import type { VmcDevice, VmcRun } from "../types";
+import { bgRect } from "../utils/planBackground";
 
 type Tool = "select" | "caisson" | "extraction" | "insufflation" | "te" | "gaine" | "delete";
 type Sel = { t: "dev" | "run"; id: string } | null;
@@ -255,7 +256,7 @@ export function VmcPlan() {
             onPointerMove={onMove}
             onPointerUp={onUp}
           >
-            {floor.planImage && <image href={floor.planImage} x={0} y={0} width={pw} height={ph} opacity={0.5} preserveAspectRatio="none" />}
+            {floor.planImage && <image href={floor.planImage} x={bgRect(floor).x} y={bgRect(floor).y} width={bgRect(floor).w} height={bgRect(floor).h} opacity={0.5} preserveAspectRatio="none" />}
             {floor.rooms.map((r) => {
               const pts = pointsForRoom(r, scale);
               const cx = pts.reduce((a, p) => a + p.x, 0) / pts.length;

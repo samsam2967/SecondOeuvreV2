@@ -47,7 +47,7 @@ export function StairsPanel({
         </Btn>
       </div>
       {stairs.length === 0 && <p className="text-xs text-stone-500">Aucun escalier sur cet étage. Ajoute-en un, glisse-le sur le plan, puis règle-le ici : il apparaît dans toutes les vues 3D.</p>}
-      <div className="mb-2 flex flex-wrap gap-1.5">
+      <div id={selStair ? `tool-stair-${selStair}` : undefined} className="mb-2 flex flex-wrap gap-1.5 rounded">
         {stairs.map((s) => (
           <button key={s.id} onClick={() => setSelStair(s.id)} className={`rounded-full px-3 py-1 text-xs font-semibold ${s.id === selStair ? "bg-terra text-white" : "border border-rule"}`}>
             {s.name}

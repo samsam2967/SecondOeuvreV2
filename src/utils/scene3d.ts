@@ -10,6 +10,9 @@ import { DEVICE_KINDS, floorElevations, inPoly, kindInfo, RUN_TYPES } from "./el
 import { pointsForRoom } from "./geometry";
 import { defaultElec, roomEdges } from "./surfaces";
 import { computeLayout } from "./tileLayout";
+import { wallGeometry } from "./wallLayers";
+import { hasRampants, roofLines, roofModel } from "./roof";
+import { resolveLayout } from "./tileZone";
 import { analyzeVmc } from "./vmcPlan";
 
 export interface LegendItem {
@@ -463,13 +466,66 @@ function parquetTexture(ctx: TexCtx) {
   });
 }
 
-function wallShape(len: number, h: number, holes: { x0: number; x1: number; y0: number; y1: number; arch?: boolean }[]) {
+/**
+ * Joint en onglet des couches d'un mur : les sommets du bout de la dalle (x = 0 et x = len) sont déplacés selon la
+ * profondeur (distance à la face intérieure), pour que brique et isolant de deux murs voisins se rejoignent au coin.
+ */
+function mitreGeometry(g: THREE.BufferGeometry, len: number, shift: (d: number) => { s: number; e: number }) {
+  const pos = g.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const atS = Math.abs(x) < 1e-6;
+    const atE = Math.abs(x - len) < 1e-6;
+    if (!atS && !atE) continue;
+    const m = shift(Math.max(0, -pos.getZ(i)));
+    pos.setX(i, atS ? x + m.s : x + m.e);
+  }
+  pos.needsUpdate = true;
+  g.computeVertexNormals();
+}
+
+/**
+ * Hauteur du haut d'un mur le long de sa longueur : plafond plat (h), ou sous la pente d'un rampant (pignon en trapèze,
+ * mur de genou plus bas). Renvoie undefined si la pièce n'a pas de rampant.
+ */
+function wallTopOf(w: { room: Room; floor: Floor; idx: number; len: number; swapped: boolean }, h: number): ((x: number) => number) | undefined {
+  if (!hasRampants(w.room)) return undefined;
+  const sc = w.floor.planScale || 40;
+  const { lines, pts } = roofLines(w.room, sc);
+  if (!lines.length || pts.length < 3) return undefined;
+  const P = pts[w.idx];
+  const Q = pts[(w.idx + 1) % pts.length];
+  const L = Math.hypot(Q.x - P.x, Q.y - P.y) || 1;
+  return (x: number) => {
+    const t = Math.min(1, Math.max(0, (w.swapped ? w.len - x : x) / (w.len || L)));
+    const px = P.x + (Q.x - P.x) * t;
+    const py = P.y + (Q.y - P.y) * t;
+    let top = h;
+    for (const l of lines) top = Math.min(top, l.kneeM + Math.max(0, (px - l.P.x) * l.n.x + (py - l.P.y) * l.n.y) * l.tan);
+    return Math.max(0.05, top);
+  };
+}
+
+function wallShape(len: number, h: number, holes: { x0: number; x1: number; y0: number; y1: number; arch?: boolean }[], top?: (x: number) => number) {
   const s = new THREE.Shape();
   s.moveTo(0, 0);
   s.lineTo(len, 0);
-  s.lineTo(len, h);
-  s.lineTo(0, h);
+  if (top) {
+    const N = Math.max(8, Math.ceil(len / 0.1));
+    for (let i = N; i >= 0; i--) s.lineTo((len * i) / N, top((len * i) / N));
+  } else {
+    s.lineTo(len, h);
+    s.lineTo(0, h);
+  }
   s.lineTo(0, 0);
+  if (top)
+    holes = holes
+      .map((o) => {
+        let m = h;
+        for (let i = 0; i <= 8; i++) m = Math.min(m, top(o.x0 + ((o.x1 - o.x0) * i) / 8));
+        return { ...o, y1: Math.min(o.y1, m - 0.03) };
+      })
+      .filter((o) => o.y1 - o.y0 > 0.1);
   for (const o of holes) {
     const p = new THREE.Path();
     const r = (o.x1 - o.x0) / 2;
@@ -614,6 +670,7 @@ export function buildScene(projectIn: Project, opts: Scene3DOptions, tex: TexCtx
       const edges = roomEdges(room, sc);
       const h = room.height || floor.height || 2.5;
       const walls: Wall[] = [];
+      const wg = wallGeometry(room, sc, floor.rooms);
 
       pts.forEach((p0, i) => {
         const q0 = pts[(i + 1) % pts.length];
@@ -703,7 +760,19 @@ export function buildScene(projectIn: Project, opts: Scene3DOptions, tex: TexCtx
             arch: p.o.type === "arche",
           }))
           .filter((o) => o.x1 - o.x0 > 0.1 && o.y1 - o.y0 > 0.1);
-        const geom = track(new THREE.ShapeGeometry(wallShape(w.len, h, holes)));
+        const topFn = wallTopOf(w, h);
+        const geom = track(new THREE.ShapeGeometry(wallShape(w.len, h, holes, topFn)));
+        // décalage des bouts de couches selon la profondeur (onglet avec les murs voisins)
+        const shiftAt = (d: number) => {
+          const i = w.idx;
+          const P0 = wg.pts[i];
+          const P1 = wg.pts[(i + 1) % wg.pts.length];
+          const C0 = wg.corner(i, false, d * sc);
+          const C1 = wg.corner(i, true, d * sc);
+          const sE = ((C0.x - P0.x) * wg.U[i].ux + (C0.y - P0.y) * wg.U[i].uy) / sc;
+          const eE = ((C1.x - P1.x) * wg.U[i].ux + (C1.y - P1.y) * wg.U[i].uy) / sc;
+          return w.swapped ? { s: -eE, e: -sE } : { s: sE, e: eE };
+        };
 
         let baseMat: THREE.Material;
         if (L.has("peinture") && room.paintWalls && !w.passage) {
@@ -746,8 +815,9 @@ export function buildScene(projectIn: Project, opts: Scene3DOptions, tex: TexCtx
         // Épaisseur des murs extérieurs, côté extérieur de la face : isolant puis brique, ou isolant puis plaque (mur sans brique)
         if (w.exterior && w.passage && !w.open) {
           // mur brut (garage, paroi sans placo) : brique seule, ni isolant ni placo
-          const gB = track(new THREE.ExtrudeGeometry(wallShape(w.len, h, holes), { depth: (S.briqueMm ?? 200) / 1000, bevelEnabled: false }));
+          const gB = track(new THREE.ExtrudeGeometry(wallShape(w.len, h, holes, topFn), { depth: (S.briqueMm ?? 200) / 1000, bevelEnabled: false }));
           gB.translate(0, 0, -(0.004 + (S.briqueMm ?? 200) / 1000));
+          mitreGeometry(gB, w.len, shiftAt);
           const mB = new THREE.Mesh(gB, lam("#b4553a"));
           w.group.add(mB);
           mB.add(new THREE.LineSegments(track(new THREE.EdgesGeometry(gB, 40)), track(new THREE.LineBasicMaterial({ color: "#000000", transparent: true, opacity: 0.25 }))));
@@ -764,8 +834,9 @@ export function buildScene(projectIn: Project, opts: Scene3DOptions, tex: TexCtx
           ];
           let zc = 0.004;
           for (const ly of layersW) {
-            const g2 = track(new THREE.ExtrudeGeometry(wallShape(w.len, h, holes), { depth: ly.t, bevelEnabled: false }));
+            const g2 = track(new THREE.ExtrudeGeometry(wallShape(w.len, h, holes, topFn), { depth: ly.t, bevelEnabled: false }));
             g2.translate(0, 0, -(zc + ly.t));
+            mitreGeometry(g2, w.len, shiftAt);
             const mm = new THREE.Mesh(g2, lam(ly.col));
             w.group.add(mm);
             mm.add(new THREE.LineSegments(track(new THREE.EdgesGeometry(g2, 40)), track(new THREE.LineBasicMaterial({ color: "#000000", transparent: true, opacity: 0.25 }))));
@@ -883,17 +954,19 @@ export function buildScene(projectIn: Project, opts: Scene3DOptions, tex: TexCtx
       let fMat: THREE.Material | null = null;
       let layoutDrawn = false;
       // calepinage enregistré : repère en mètres du plan → on applique le décalage d'étage
-      const layout = project.tileLayouts?.[room.id];
+      const rLayout = resolveLayout(project, room.id);
+      const layout = rLayout?.data;
       const floorTile = resolveTile(S, room, "sol");
       if (!opts.xray && L.has("carrelage") && room.tileFloor) {
         const col = colorOfTile(floorTile);
-        const lt = layout && layout.points.length >= 3 ? (S.carrelage.tiles ?? []).find((t) => t.id === layout.tileId) : undefined;
+        const livePts = pointsForRoom(room, sc).map((p) => ({ x: p.x / sc, y: p.y / sc }));
+        const lt = layout && livePts.length >= 3 ? (S.carrelage.tiles ?? []).find((t) => t.id === layout.tileId) : undefined;
         if (layout && lt) {
           layoutDrawn = true;
           const grout = new THREE.Mesh(fGeom, srf(groutColor));
           grout.position.y = z0 + 0.001;
           root.add(grout);
-          const st = computeLayout(layout.points, lt, layout, true);
+          const st = computeLayout(livePts, lt, layout, true, rLayout?.anchor);
           const groups: Record<"full" | "cut" | "sliver", THREE.BufferGeometry[]> = { full: [], cut: [], sliver: [] };
           for (const c of st.cells) {
             if (c.poly.length < 3) continue;
@@ -973,9 +1046,38 @@ export function buildScene(projectIn: Project, opts: Scene3DOptions, tex: TexCtx
           cMat = srfMap(sheetTexture(tex, PLAQUE_COLOR[type], sl, sw));
           addLegend(PLAQUE_COLOR[type], `Plafond placo — plaques ${sl}×${sw} m`);
         } else cMat = srf("#f2f0ea");
-        const cm = new THREE.Mesh(cGeom, cMat);
-        cm.position.y = z0 + h - 0.001;
-        root.add(cm);
+        const rm = roofModel(room, sc);
+        if (rm) {
+          // pentes : chaque rampant est un plan incliné, le reste est un plafond plat à la hauteur de la pièce
+          const lines = roofLines(room, sc).lines;
+          const heightAt = (p: { x: number; y: number }) => {
+            let hh = h;
+            for (const l of lines) hh = Math.min(hh, l.ax * p.x + l.ay * p.y + l.c);
+            return hh;
+          };
+          const addPoly = (poly: { x: number; y: number }[]) => {
+            if (poly.length < 3) return;
+            const tri = THREE.ShapeUtils.triangulateShape(poly.map((p) => new THREE.Vector2(p.x, p.y)), []);
+            const pos: number[] = [];
+            for (const t of tri)
+              for (const k of t) {
+                const p = poly[k];
+                pos.push(p.x + fo.x, z0 + heightAt(p) - 0.001, p.y + fo.y);
+              }
+            const g = track(new THREE.BufferGeometry());
+            g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+            g.computeVertexNormals();
+            const m = new THREE.Mesh(g, cMat);
+            (m.material as THREE.Material).side = THREE.DoubleSide;
+            root.add(m);
+          };
+          for (const g of rm.regions) addPoly(g.poly);
+          addPoly(rm.flat.poly);
+        } else {
+          const cm = new THREE.Mesh(cGeom, cMat);
+          cm.position.y = z0 + h - 0.001;
+          root.add(cm);
+        }
       }
     }
   }

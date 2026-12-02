@@ -170,8 +170,26 @@ export function insertVertex(room: Room, edge: number, at: Pt, scale: number): R
   });
   const exteriorEdges = (room.exteriorEdges ?? []).flatMap((i) => (i === edge ? [edge, edge + 1] : [shift(i)]));
   const r2: Room = { ...room, wallTypes: wallTypes as Room["wallTypes"], openings, exteriorEdges };
+  // Les réglages par paroi (sans brique, isolant de cloison) suivent la renumérotation, comme wallTypes :
+  // sans cela ils se retrouvaient sur la mauvaise paroi (ou disparaissaient) dès qu'un sommet était ajouté.
+  if (room.wallStruct) r2.wallStruct = splitRecord(room.wallStruct, edge);
+  if (room.wallInsul) r2.wallInsul = splitRecord(room.wallInsul, edge);
+  if (room.wallInsulId) r2.wallInsulId = splitRecord(room.wallInsulId, edge);
+  if (room.rampants) r2.rampants = splitRecord(room.rampants, edge);
   if (fixtures) r2.fixtures = fixtures;
   return syncFromPoints(r2, next, scale);
+}
+
+/** Réglage par paroi après insertion d'un sommet dans la paroi `edge` : les parois suivantes sont décalées, la paroi coupée garde son réglage des deux côtés. */
+function splitRecord<T>(rec: Record<string, T>, edge: number): Record<string, T> {
+  const out: Record<string, T> = {};
+  for (const [k, v] of Object.entries(rec)) {
+    const i = Number(k);
+    if (!Number.isInteger(i)) continue;
+    out[String(i > edge ? i + 1 : i)] = v;
+    if (i === edge) out[String(edge + 1)] = v;
+  }
+  return out;
 }
 
 /**
@@ -250,6 +268,19 @@ export function removeVertexRemap(room: Room, k: number, scale: number): Room {
     return { ...x, edge: mapEdge(x.edge) };
   });
   const r2: Room = { ...room, wallTypes: wallTypes as Room["wallTypes"], openings, exteriorEdges: Array.from(exterior).sort((a, b) => a - b) };
+  const remapRec = <T,>(rec: Record<string, T>): Record<string, T> => {
+    const out: Record<string, T> = {};
+    for (const [key, v] of Object.entries(rec)) {
+      const e = Number(key);
+      if (!Number.isInteger(e) || e < 0 || e >= n || e === k) continue; // la paroi absorbée prend le réglage de la paroi précédente
+      out[String(mapEdge(e))] = v;
+    }
+    return out;
+  };
+  if (room.wallStruct) r2.wallStruct = remapRec(room.wallStruct);
+  if (room.wallInsul) r2.wallInsul = remapRec(room.wallInsul);
+  if (room.wallInsulId) r2.wallInsulId = remapRec(room.wallInsulId);
+  if (room.rampants) r2.rampants = remapRec(room.rampants);
   if (fixtures) r2.fixtures = fixtures;
   return syncFromPoints(r2, next, scale);
 }
@@ -269,6 +300,13 @@ export function removeFlatVertices(floor: Floor, tolDeg = 1.5): Floor {
     return cur;
   });
   return changed ? { ...floor, rooms } : floor;
+}
+
+/** Isolant choisi pour une cloison entre deux pièces (undefined = isolant de cloison des réglages). */
+export function wallInsulantId(floor: Floor, w: SharedWall): string | undefined {
+  const A = floor.rooms.find((r) => r.id === w.roomAId);
+  const B = floor.rooms.find((r) => r.id === w.roomBId);
+  return A?.wallInsulId?.[String(w.edgeA)] || B?.wallInsulId?.[String(w.edgeB)] || undefined;
 }
 
 /** Cloison isolée par défaut (isolant de cloison) ; décochée d'un côté ou de l'autre = non isolée. */

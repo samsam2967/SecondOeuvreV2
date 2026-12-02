@@ -17,6 +17,7 @@ import {
 import { defaultElec } from "../utils/surfaces";
 import { fmtD, fmtE, fmtN } from "../utils/format";
 import { uid } from "../utils/id";
+import { bgRect } from "../utils/planBackground";
 import { Btn, Card, Field, H, Input, Num, Select, Toggle } from "./ui";
 
 type Tool = "select" | "place" | "run";
@@ -390,7 +391,7 @@ export function ElecPlan() {
               onPointerCancel={onUp}
             >
               <rect x={cam.x} y={cam.y} width={cam.w} height={cam.h} fill="#fbfcfa" />
-              {floor.planImage && <image href={floor.planImage} width={vw} height={vh} opacity={0.5} />}
+              {floor.planImage && <image href={floor.planImage} x={bgRect(floor).x} y={bgRect(floor).y} width={bgRect(floor).w} height={bgRect(floor).h} preserveAspectRatio="none" opacity={0.5} />}
               {floor.rooms.map((r) => {
                 const pts = pointsForRoom(r, scale);
                 const c = centroid(pts);

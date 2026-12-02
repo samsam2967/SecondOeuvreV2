@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Plus, Trash2, Wand2 } from "lucide-react";
-import { PLAQUE_INFO, ROOM_TYPES } from "../data/catalogs";
+import { ISOLANTS, PLAQUE_INFO, ROOM_TYPES } from "../data/catalogs";
 import { useStore } from "../store";
-import type { Floor, Opening, Partition, PlaqueType, Pt, Room, RoomType, SolType } from "../types";
+import type { Floor, Opening, PlaqueType, Pt, Room, RoomType, SolType } from "../types";
 import { analyzeFloorPlan } from "../utils/analyzePlan";
 import { fmtD } from "../utils/format";
 import { orthogonalize, pointsForRoom, setEdgeLength, syncFromPoints } from "../utils/geometry";
@@ -13,17 +13,23 @@ import { POSTS } from "../data/catalogs";
 import { roomEdges, roomSurfaces } from "../utils/surfaces";
 import { StairsPanel } from "./StairsPanel";
 import { PlacoAuditCard } from "./PlacoAuditCard";
-import { alignFloor, insertVertex, removeFlatVertices, removeVertexRemap, sharedWalls, wallInsulated, withAdjacencyFloor } from "../utils/adjacency";
+import { alignFloor, insertVertex, removeFlatVertices, removeVertexRemap, sharedEdgeSet, sharedWalls, wallInsulantId, wallInsulated, withAdjacencyFloor } from "../utils/adjacency";
+import { WALL_KINDS, wallKindOf, wallKindPatch } from "../utils/wallKinds";
+import { imageSize } from "../utils/planBackground";
+import { RampantsCard } from "./RampantsCard";
+import { hasRampants, type RampantSpec } from "../utils/roof";
 import { isWallOpening, OPENING_NAMES, OPENING_PRESET, OPENING_TYPES, placeOpenings, planEdges } from "../utils/openings";
-import { PlanCanvas, type PlanTool } from "./PlanCanvas";
+import { PlanCanvas, type PlanTool, type ToolTarget } from "./PlanCanvas";
 import { Btn, Card, Field, H, Input, Num, Select, TableWrap, Td, Th, Toggle } from "./ui";
 
 export function Plans() {
-  const { project, addFloor, updateFloor, removeFloor, addRoom, updateRoom, removeRoom, addPartition, updatePartition, removePartition } =
+  const { project, addFloor, updateFloor, removeFloor, addRoom, updateRoom, removeRoom } =
     useStore();
+  const cloisonIsolants = (project.settings.isolants?.length ? project.settings.isolants : ISOLANTS).filter((i) => i.usages.includes("cloison"));
+  const cloisonDefault = cloisonIsolants.find((i) => i.id === project.settings.isolation.isolantCloisonId);
   const [floorId, setFloorId] = useState(project.floors[0]?.id ?? "");
   const floor = project.floors.find((f) => f.id === floorId) ?? project.floors[0];
-  const [sel, setSel] = useState<{ kind: "room" | "part"; id: string } | null>(null);
+  const [sel, setSel] = useState<{ kind: "room"; id: string } | null>(null);
   const [hoverEdge, setHoverEdge] = useState<number | null>(null);
   const [selOpening, setSelOpening] = useState<string | null>(null);
   const [selStair, setSelStair] = useState<string | null>(null);
@@ -95,7 +101,6 @@ export function Plans() {
 
   const scale = floor.planScale || 40;
   const room = sel?.kind === "room" ? floor.rooms.find((r) => r.id === sel.id) : undefined;
-  const part = sel?.kind === "part" ? floor.partitions.find((p) => p.id === sel.id) : undefined;
 
   const applyScale = (px: number, meters: number) => {
     if (meters <= 0 || px <= 0) return;
@@ -107,6 +112,54 @@ export function Plans() {
     }));
     setMsg(`Échelle : ${fmtD(next, 1)} px/m — toutes les cotes sont recalculées.`);
     setTool("select");
+  };
+
+  /** Change seulement le fond : pas de détection, les pièces restent telles quelles. */
+  const changeBackground = async (src: string) => {
+    try {
+      const { width, height } = await imageSize(src);
+      updateFloor(floor.id, (f) => {
+        // l'ancienne taille affichée est conservée, pour que le nouveau fond reste calé sur les pièces s'il a la même emprise
+        const oldW = (f.planWidth || 1000) * (f.planImageScale ?? 1);
+        return { ...f, planImage: src, planWidth: width, planHeight: height, planImageScale: f.planImage ? oldW / width : 1, planImageX: f.planImage ? f.planImageX : 0, planImageY: f.planImage ? f.planImageY : 0 };
+      });
+      setMsg("Fond de plan remplacé : les pièces n'ont pas bougé. Ajustez l'échelle et la position dans « Réglage du fond » si besoin.");
+    } catch {
+      setMsg("Impossible de lire cette image.");
+    }
+  };
+
+  /** Double-clic sur le plan : sélectionne l'élément, ouvre son panneau et le fait défiler à l'écran en le surlignant. */
+  const openTool = (t: ToolTarget) => {
+    let anchor = "";
+    if (t.kind === "stair") {
+      setSelStair(t.id);
+      setSel(null);
+      anchor = `tool-stair-${t.id}`;
+    } else {
+      setSel({ kind: "room", id: t.roomId });
+      if (t.kind === "opening") {
+        setSelOpening(t.id);
+        anchor = `tool-opening-${t.id}`;
+      } else if (t.kind === "wall") {
+        setHoverEdge(t.edge);
+        window.setTimeout(() => setHoverEdge(null), 2200);
+        anchor = `tool-wall-${t.roomId}-${t.edge}`;
+      } else anchor = `tool-room-${t.roomId}`;
+    }
+    // le panneau s'affiche au rendu suivant : on attend qu'il existe avant de défiler
+    let tries = 0;
+    const go = () => {
+      const el = document.getElementById(anchor);
+      if (!el) {
+        if (tries++ < 12) window.setTimeout(go, 60);
+        return;
+      }
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      el.classList.add("ring-2", "ring-amber-400", "ring-offset-2");
+      window.setTimeout(() => el.classList.remove("ring-2", "ring-amber-400", "ring-offset-2"), 2200);
+    };
+    window.setTimeout(go, 60);
   };
 
   const runAnalyze = async (src: string, replace: boolean) => {
@@ -251,6 +304,13 @@ export function Plans() {
                 void runAnalyze(src, replace);
               }}
               onReanalyze={() => void runAnalyze(floor.planImage, true)}
+              onOpenTool={openTool}
+              onChangeBackground={(src) => void changeBackground(src)}
+              onRemoveBackground={() => {
+                updateFloor(floor.id, { planImage: "", planImageScale: 1, planImageX: 0, planImageY: 0 });
+                setMsg("Fond de plan retiré : les pièces sont conservées.");
+              }}
+              onPatchBackground={(p) => updateFloor(floor.id, p)}
               onCreate={(pts) => {
                 const r = makeRoom(floor.id, `Pièce ${floor.rooms.length + 1}`, "autre", {
                   height: floor.height,
@@ -358,80 +418,6 @@ export function Plans() {
             </TableWrap>
           </Card>
 
-          <Card>
-            <div className="mb-3 flex items-center justify-between">
-              <h2 className="font-display text-lg font-bold">Cloisons</h2>
-              <Btn
-                variant="forest"
-                onClick={() => {
-                  const p: Partition = {
-                    id: uid(),
-                    floorId: floor.id,
-                    name: `Cloison ${floor.partitions.length + 1}`,
-                    length: 3,
-                    height: floor.height,
-                    thickness: 70,
-                    type: "phonique",
-                    insulated: true,
-                    roomAId: floor.rooms[0]?.id ?? "",
-                    roomBId: floor.rooms[1]?.id ?? "",
-                    doorCount: 1,
-                    doorWidth: 0.83,
-                  };
-                  addPartition(floor.id, p);
-                  setSel({ kind: "part", id: p.id });
-                }}
-              >
-                <Plus size={14} /> Cloison
-              </Btn>
-            </div>
-            <TableWrap>
-              <thead>
-                <tr>
-                  <Th>Nom</Th>
-                  <Th>Longueur</Th>
-                  <Th>Épaisseur</Th>
-                  <Th>Type</Th>
-                  <Th>Portes</Th>
-                  <Th></Th>
-                </tr>
-              </thead>
-              <tbody>
-                {floor.partitions.map((p) => (
-                  <tr
-                    key={p.id}
-                    className={`cursor-pointer hover:bg-paper-2 ${sel?.id === p.id ? "bg-green-50" : ""}`}
-                    onClick={() => setSel({ kind: "part", id: p.id })}
-                  >
-                    <Td>{p.name}</Td>
-                    <Td>{fmtD(p.length, 2)} m</Td>
-                    <Td>{p.thickness} mm</Td>
-                    <Td>{p.type}</Td>
-                    <Td>
-                      {p.doorCount} × {fmtD(p.doorWidth, 2)} m
-                    </Td>
-                    <Td>
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          removePartition(floor.id, p.id);
-                        }}
-                      >
-                        <Trash2 size={14} className="text-stone-400 hover:text-red-700" />
-                      </button>
-                    </Td>
-                  </tr>
-                ))}
-                {floor.partitions.length === 0 && (
-                  <tr>
-                    <Td colSpan={6} className="text-stone-400">
-                      Ajoutez les cloisons (placo, isolant, portes).
-                    </Td>
-                  </tr>
-                )}
-              </tbody>
-            </TableWrap>
-          </Card>
         </div>
 
         <div className="space-y-4 xl:sticky xl:top-4 xl:max-h-[calc(100vh-2rem)] xl:self-start xl:overflow-y-auto xl:pr-1">
@@ -528,6 +514,28 @@ export function Plans() {
                           isolée
                         </label>
                       )}
+                      {!w.passage && wallInsulated(floor, w) && (
+                        <select
+                          className="max-w-[220px] rounded border border-rule bg-white px-1.5 py-0.5 text-xs"
+                          title="Isolant de cette cloison"
+                          value={wallInsulantId(floor, w) ?? ""}
+                          onChange={(e) => {
+                            const id = e.target.value;
+                            const set = (r: Room, edge: number): Room => {
+                              const m = { ...(r.wallInsulId ?? {}) };
+                              if (id) m[String(edge)] = id;
+                              else delete m[String(edge)];
+                              return { ...r, wallInsulId: m };
+                            };
+                            updateFloor(floor.id, { rooms: floor.rooms.map((r) => (r.id === A.id ? set(r, w.edgeA) : r.id === B.id ? set(r, w.edgeB) : r)) });
+                          }}
+                        >
+                          <option value="">Isolant par défaut ({cloisonDefault?.name ?? "réglages"})</option>
+                          {cloisonIsolants.map((i) => (
+                            <option key={i.id} value={i.id}>{i.name} — {i.thickness} mm</option>
+                          ))}
+                        </select>
+                      )}
                     </div>
                   );
                 })}
@@ -546,7 +554,11 @@ export function Plans() {
               selOpening={selOpening}
               setSelOpening={setSelOpening}
               onHoverEdge={setHoverEdge}
+              sharedEdges={sharedEdgeSet(floor, room)}
               onChange={(patch) => updateRoom(floor.id, room.id, patch)}
+              onApplySpec={(spec) => {
+                for (const f of project.floors) for (const r of f.rooms) if (r.id !== room.id && hasRampants(r)) updateRoom(f.id, r.id, { rampantSpec: { ...(r.rampantSpec ?? {}), ...spec } });
+              }}
               onPoints={(pts) => updateRoom(floor.id, room.id, syncFromPoints(room, pts, scale))}
               onRemove={() => {
                 removeRoom(floor.id, room.id);
@@ -554,18 +566,7 @@ export function Plans() {
               }}
             />
           )}
-          {part && (
-            <PartEditor
-              part={part}
-              rooms={floor.rooms}
-              onChange={(patch) => updatePartition(floor.id, part.id, patch)}
-              onRemove={() => {
-                removePartition(floor.id, part.id);
-                setSel(null);
-              }}
-            />
-          )}
-          {!room && !part && (
+          {!room && (
             <Card>
               <p className="text-sm text-stone-500">Sélectionnez une pièce colorée pour éditer ses cotes, sommets et finitions.</p>
             </Card>
@@ -582,7 +583,9 @@ function RoomEditor({
   selOpening,
   setSelOpening,
   onHoverEdge,
+  sharedEdges,
   onChange,
+  onApplySpec,
   onPoints,
   onRemove,
 }: {
@@ -591,7 +594,11 @@ function RoomEditor({
   selOpening: string | null;
   setSelOpening: (id: string | null) => void;
   onHoverEdge: (i: number | null) => void;
+  /** Parois qui touchent une pièce voisine : ce sont forcément des cloisons (ou des passages). */
+  sharedEdges: Set<number>;
   onChange: (p: Partial<Room>) => void;
+  /** Copie la composition des rampants sur les autres pièces qui en ont. */
+  onApplySpec: (spec: Partial<RampantSpec>) => void;
   onPoints: (pts: Pt[]) => void;
   onRemove: () => void;
 }) {
@@ -600,9 +607,11 @@ function RoomEditor({
   const s = roomSurfaces(room);
   const pts = pointsForRoom(room, scale);
   const edges = roomEdges(room, scale);
+  const cloisonIsolants = (project.settings.isolants?.length ? project.settings.isolants : ISOLANTS).filter((i) => i.usages.includes("cloison"));
+  const cloisonDefault = cloisonIsolants.find((i) => i.id === project.settings.isolation.isolantCloisonId);
   return (
     <Card>
-      <div className="mb-3 flex items-center justify-between">
+      <div id={`tool-room-${room.id}`} className="mb-3 flex items-center justify-between rounded">
         <h2 className="font-display text-lg font-bold">Pièce</h2>
         <input type="color" value={room.color} onChange={(e) => onChange({ color: e.target.value })} className="h-8 w-8 cursor-pointer rounded" />
       </div>
@@ -656,7 +665,7 @@ function RoomEditor({
             <button
               type="button"
               className="ml-auto rounded-lg border border-rule bg-white px-2 py-1 text-[11px] font-semibold hover:bg-paper-2"
-              title="Tous les murs extérieurs de cette pièce en brique brute : ni isolant, ni placo (garage, local brut). Le plafond se règle à part."
+              title="Tous les murs extérieurs de cette pièce en « brique seule » : ni isolant, ni placo (garage, local brut). Le plafond se règle à part."
               onClick={() => {
                 const ws: Record<string, "ossature" | "nu"> = { ...(room.wallStruct ?? {}) };
                 roomEdges(room, scale).forEach((e) => { if (e.exterior) ws[String(e.index)] = "nu"; });
@@ -672,23 +681,10 @@ function RoomEditor({
           </p>
           <div className="space-y-2">
             {edges.map((e) => {
-              const setExterior = (ext: boolean) => {
-                const next = new Set(room.exteriorEdges ?? []);
-                // Si rien n'était coché, l'app devinait : on fige d'abord l'état deviné.
-                if ((room.exteriorEdges ?? []).length === 0) {
-                  edges.forEach((x) => {
-                    if (x.exterior) next.add(x.index);
-                  });
-                }
-                if (ext) next.add(e.index);
-                else next.delete(e.index);
-                const list = [...next];
-                const total = edges.filter((x) => list.includes(x.index)).reduce((s, x) => s + x.lengthM, 0);
-                onChange({ exteriorEdges: list, exteriorWallLength: Math.round(total * 10) / 10, extLocked: true, extAuto: false });
-              };
               return (
                 <div
                   key={e.index}
+                  id={`tool-wall-${room.id}-${e.index}`}
                   onMouseEnter={() => onHoverEdge(e.index)}
                   onMouseLeave={() => onHoverEdge(null)}
                   className="rounded-lg border border-rule bg-white/70 p-2 transition hover:border-gold hover:bg-amber-50/40"
@@ -705,144 +701,99 @@ function RoomEditor({
                     />
                     <span className="text-[10px] text-stone-400">{fmtD(e.lengthM * room.height, 1)} m²</span>
                   </div>
-                  <div className="mt-1.5 grid grid-cols-2 gap-1.5">
-                    <Select
-                      value={room.wallTypes?.[String(e.index)] ?? ""}
-                      onChange={(ev) => {
-                        const v = ev.target.value;
-                        const next = { ...room.wallTypes };
-                        if (v === "") delete next[String(e.index)];
-                        else next[String(e.index)] = v as PlaqueType | "none";
-                        onChange({ wallTypes: next });
-                      }}
-                    >
-                      <option value="">Plaque : {PLAQUE_INFO[room.placoType].label} (défaut)</option>
-                      <option value="ba13">BA13 standard</option>
-                      <option value="hydro">Hydro (pièce humide)</option>
-                      <option value="phonique">Phonique</option>
-                      <option value="feu">Feu</option>
-                      <option value="ba15">BA15</option>
-                      <option value="haute_durete">Haute dureté</option>
-                      <option value="none">Aucun placo — passage</option>
-                    </Select>
-                    <div className="flex overflow-hidden rounded-lg border border-rule text-[11px] font-semibold">
-                      <button
-                        onClick={() => setExterior(false)}
-                        title="Cloison intérieure : pas d'isolant ni de doublage sur cette paroi"
-                        className={`flex-1 px-1 py-1 transition ${
-                          !e.exterior ? "bg-ink text-white" : "bg-white text-stone-400 hover:bg-paper-2"
-                        }`}
-                      >
-                        Intérieur
-                      </button>
-                      <button
-                        onClick={() => setExterior(true)}
-                        title="Mur extérieur : recevra l'isolant et le doublage placo"
-                        className={`flex-1 px-1 py-1 transition ${
-                          e.exterior ? "bg-forest text-white" : "bg-white text-stone-400 hover:bg-paper-2"
-                        }`}
-                      >
-                        Extérieur
-                      </button>
-                    </div>
-                  </div>
-                  {e.exterior && (
-                    <label className="mt-1.5 block text-[10px] font-semibold uppercase tracking-wide text-stone-500">
-                      Structure du mur extérieur
-                      <select
-                        className="mt-0.5 w-full rounded-lg border border-rule bg-white px-2 py-1.5 text-xs normal-case"
-                        value={room.wallStruct?.[String(e.index)] ?? "brique"}
-                        onChange={(ev) => {
-                          const ws = { ...(room.wallStruct ?? {}) };
-                          if (ev.target.value === "brique") delete ws[String(e.index)];
-                          else ws[String(e.index)] = ev.target.value as "ossature" | "nu";
-                          onChange({ wallStruct: ws });
-                        }}
-                      >
-                        <option value="brique">Brique + isolant + placo</option>
-                        <option value="ossature">Isolant + placo, sans brique (ossature)</option>
-                        <option value="nu">Brique brute : ni isolant ni placo (garage)</option>
-                      </select>
-                    </label>
-                  )}
-                  {e.passage && (
-                    <p className="mt-1 text-[10px] font-semibold text-amber-700">
-                      Passage ouvert : exclu des plaques, bandes, enduits et isolant.
-                    </p>
-                  )}
+                  {(() => {
+                    const kind = wallKindOf(room, e.index, scale);
+                    const shared = sharedEdges.has(e.index);
+                    const kindMeta = WALL_KINDS.find((k) => k.id === kind)!;
+                    return (
+                      <>
+                        <div className="mt-1.5 grid grid-cols-5 gap-1">
+                          {WALL_KINDS.map((k) => {
+                            const blocked = shared && (k.id === "exterieur" || k.id === "doublage" || k.id === "brique");
+                            const on = kind === k.id;
+                            return (
+                              <button
+                                key={k.id}
+                                type="button"
+                                disabled={blocked}
+                                title={blocked ? "Cette paroi touche une autre pièce : c'est une cloison (ou un passage)." : k.label + " — " + k.hint}
+                                onClick={() => onChange(wallKindPatch(room, e.index, k.id, scale))}
+                                className={`rounded-lg border px-1 py-1 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-30 ${on ? "border-transparent text-white" : "border-rule bg-white text-stone-600 hover:bg-paper-2"}`}
+                                style={on ? { background: k.color } : undefined}
+                              >
+                                {k.short}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <p className="mt-1 text-[10px] leading-snug text-stone-500">
+                          <span className="font-semibold" style={{ color: kindMeta.color }}>{kindMeta.label}</span> — {kindMeta.hint}
+                          {shared && kind !== "aucun" ? " Touche une pièce voisine : comptée une seule fois." : ""}
+                        </p>
+                        {kind === "cloison" && !shared && room.wallInsul?.[String(e.index)] !== false && (
+                          <Select
+                            className="mt-1.5"
+                            title="Isolant de cette cloison"
+                            value={room.wallInsulId?.[String(e.index)] ?? ""}
+                            onChange={(ev) => {
+                              const m = { ...(room.wallInsulId ?? {}) };
+                              if (ev.target.value) m[String(e.index)] = ev.target.value;
+                              else delete m[String(e.index)];
+                              onChange({ wallInsulId: m });
+                            }}
+                          >
+                            <option value="">Isolant : {cloisonDefault?.name ?? "défaut des réglages"} (défaut)</option>
+                            {cloisonIsolants.map((i) => (
+                              <option key={i.id} value={i.id}>{i.name} — {i.thickness} mm</option>
+                            ))}
+                          </Select>
+                        )}
+                        {kind !== "aucun" && (
+                          <Select
+                            className="mt-1.5"
+                            value={room.wallTypes?.[String(e.index)] ?? ""}
+                            onChange={(ev) => {
+                              const v = ev.target.value;
+                              const next = { ...room.wallTypes };
+                              if (v === "") delete next[String(e.index)];
+                              else next[String(e.index)] = v as PlaqueType;
+                              onChange({ wallTypes: next });
+                            }}
+                          >
+                            <option value="">Plaque : {PLAQUE_INFO[room.placoType].label} (défaut)</option>
+                            <option value="ba13">BA13 standard</option>
+                            <option value="hydro">Hydro (pièce humide)</option>
+                            <option value="phonique">Phonique</option>
+                            <option value="feu">Feu</option>
+                            <option value="ba15">BA15</option>
+                            <option value="haute_durete">Haute dureté</option>
+                          </Select>
+                        )}
+                      </>
+                    );
+                  })()}
                 </div>
               );
             })}
           </div>
           <p className="mt-2 text-[11px] leading-relaxed text-stone-500">
-            <strong>Extérieur</strong> (vert) = mur donnant dehors : compté pour l'isolant + le doublage.{" "}
-            <strong>Intérieur</strong> = cloison vers une autre pièce. <strong>Aucun placo — passage</strong> = ouverture
-            (cuisine ouverte…) : exclue de tous les calculs de cette paroi.
+            5 types de mur, repérables sur le plan : <strong style={{ color: "#b4553a" }}>Extérieur</strong> (brique + doublage),{" "}
+            <strong style={{ color: "#78350f" }}>Brique</strong> (brique seule, rien à doubler),{" "}
+            <strong style={{ color: "#2563eb" }}>Cloison</strong> (ossature, isolant acoustique, placo 2 faces — comptée une seule fois entre deux pièces qui se touchent),{" "}
+            <strong style={{ color: "#16a34a" }}>Doublage</strong> (isolant + rails + montants + placo des 2 côtés, sans brique),{" "}
+            <strong style={{ color: "#dc2626" }}>Fictif</strong> (aucun matériau, simple repère ou passage).
           </p>
+          <RampantsCard room={room} scale={scale} onChange={onChange} onApplyToOthers={onApplySpec} />
         </div>
         <div className="grid grid-cols-2 gap-2 text-sm">
           <Toggle value={room.placoWalls} onChange={(v) => onChange({ placoWalls: v })} label="Placo murs" />
-          <Toggle value={room.placoCeiling} onChange={(v) => onChange({ placoCeiling: v })} label="Placo plafond" />
+          <Toggle value={!room.placoCeiling} onChange={(v) => onChange({ placoCeiling: !v })} label="Pas de placo au plafond" />
           <Toggle value={room.paintWalls} onChange={(v) => onChange({ paintWalls: v })} label="Peinture murs" />
           <Toggle value={room.paintCeiling} onChange={(v) => onChange({ paintCeiling: v })} label="Peinture plafond" />
           <Toggle value={room.paintFloor} onChange={(v) => onChange({ paintFloor: v })} label="Peinture sol" />
           <Toggle value={room.tileFloor} onChange={(v) => onChange({ tileFloor: v })} label="Carrelage sol" />
           <Toggle value={room.tileWalls} onChange={(v) => onChange({ tileWalls: v })} label="Faïence murs" />
           <Toggle value={room.floorHeating} onChange={(v) => onChange({ floorHeating: v })} label="Plancher chauffant" />
-        </div>
-        <div className="rounded-xl border border-rule bg-paper p-3">
-          <div className="mb-2 text-[11px] font-semibold uppercase tracking-[0.14em] text-stone-500">
-            Appareillage connecté
-          </div>
-          <div className="grid grid-cols-2 gap-2">
-            <Field label="Prises connectées">
-              <Num
-                value={room.elec.prisesConnectees ?? 0}
-                onChange={(n) =>
-                  onChange({
-                    elec: {
-                      ...room.elec,
-                      prisesConnectees: Math.max(0, Math.round(n)),
-                      prisesConnected: (room.elec.prisesConnectees ?? 0) > 0 || n > 0,
-                    },
-                  })
-                }
-                step={1}
-              />
-            </Field>
-            <Field label="Inter. connectés">
-              <Num
-                value={room.elec.intersConnectes ?? 0}
-                onChange={(n) =>
-                  onChange({
-                    elec: {
-                      ...room.elec,
-                      intersConnectes: Math.max(0, Math.round(n)),
-                      interConnected: (room.elec.intersConnectes ?? 0) > 0 || n > 0,
-                    },
-                  })
-                }
-                step={1}
-              />
-            </Field>
-            <Field label="DCL connectées">
-              <Num
-                value={room.elec.dclConnectes ?? 0}
-                onChange={(n) => onChange({ elec: { ...room.elec, dclConnectes: Math.max(0, Math.round(n)) } })}
-                step={1}
-              />
-            </Field>
-            <Field label="Spots connectés">
-              <Num
-                value={room.elec.spotsConnectes ?? 0}
-                onChange={(n) => onChange({ elec: { ...room.elec, spotsConnectes: Math.max(0, Math.round(n)) } })}
-                step={1}
-              />
-            </Field>
-          </div>
-          <p className="mt-2 text-[11px] text-stone-500">
-            Saisissez 0 pour n'avoir que du classique. Ces quantités s'ajoutent aux prises et interrupteurs standards.
-          </p>
         </div>
         <Field label="Type de plaque">
           <Select value={room.placoType} onChange={(e) => onChange({ placoType: e.target.value as PlaqueType })}>
@@ -1040,6 +991,7 @@ function OpeningRow({
   const defaultSill = o.type === "fenetre" ? (o.height >= 1 ? 0.9 : 1.3) : 0;
   return (
     <div
+      id={`tool-opening-${o.id}`}
       className={`mb-2 rounded-lg border p-2 ${selected ? "border-orange-500 bg-orange-50" : "border-rule bg-white/70"}`}
       onClick={onSelect}
     >
@@ -1147,85 +1099,6 @@ function OpeningRow({
         </p>
       )}
     </div>
-  );
-}
-
-function PartEditor({
-  part,
-  rooms,
-  onChange,
-  onRemove,
-}: {
-  part: Partition;
-  rooms: Room[];
-  onChange: (p: Partial<Partition>) => void;
-  onRemove: () => void;
-}) {
-  return (
-    <Card>
-      <h2 className="font-display mb-3 text-lg font-bold">Cloison</h2>
-      <div className="space-y-3">
-        <Field label="Nom">
-          <Input value={part.name} onChange={(e) => onChange({ name: e.target.value })} />
-        </Field>
-        <div className="grid grid-cols-2 gap-2">
-          <Field label="Longueur">
-            <Num value={part.length} onChange={(n) => onChange({ length: n })} suffix="m" />
-          </Field>
-          <Field label="Hauteur">
-            <Num value={part.height} onChange={(n) => onChange({ height: n })} suffix="m" />
-          </Field>
-          <Field label="Épaisseur">
-            <Select value={String(part.thickness)} onChange={(e) => onChange({ thickness: Number(e.target.value) as Partition["thickness"] })}>
-              <option value="48">48 mm</option>
-              <option value="70">70 mm</option>
-              <option value="90">90 mm</option>
-              <option value="100">100 mm</option>
-              <option value="120">120 mm</option>
-            </Select>
-          </Field>
-          <Field label="Type">
-            <Select value={part.type} onChange={(e) => onChange({ type: e.target.value as Partition["type"] })}>
-              <option value="simple">Simple</option>
-              <option value="hydro">Hydro</option>
-              <option value="phonique">Phonique</option>
-              <option value="coupe_feu">Coupe-feu</option>
-              <option value="hydro_phonique">Hydro + phonique</option>
-            </Select>
-          </Field>
-          <Field label="Nb portes">
-            <Num value={part.doorCount} onChange={(n) => onChange({ doorCount: Math.max(0, Math.round(n)) })} step={1} />
-          </Field>
-          <Field label="Largeur porte">
-            <Num value={part.doorWidth} onChange={(n) => onChange({ doorWidth: n })} suffix="m" />
-          </Field>
-        </div>
-        <Toggle value={part.insulated} onChange={(v) => onChange({ insulated: v })} label="Isolant dans la cloison" />
-        <Field label="Pièce A">
-          <Select value={part.roomAId} onChange={(e) => onChange({ roomAId: e.target.value })}>
-            <option value="">—</option>
-            {rooms.map((r) => (
-              <option key={r.id} value={r.id}>
-                {r.name}
-              </option>
-            ))}
-          </Select>
-        </Field>
-        <Field label="Pièce B">
-          <Select value={part.roomBId} onChange={(e) => onChange({ roomBId: e.target.value })}>
-            <option value="">—</option>
-            {rooms.map((r) => (
-              <option key={r.id} value={r.id}>
-                {r.name}
-              </option>
-            ))}
-          </Select>
-        </Field>
-        <Btn variant="ghost" className="text-red-700" onClick={onRemove}>
-          <Trash2 size={14} /> Supprimer
-        </Btn>
-      </div>
-    </Card>
   );
 }
 

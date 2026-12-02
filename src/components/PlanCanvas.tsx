@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { ImagePlus, Pentagon, Ruler, Square, ScanSearch, MousePointer2, Plus, Minus, Maximize, Undo2, CirclePlus, CircleMinus, Hand } from "lucide-react";
+import { ImagePlus, Pentagon, Ruler, Square, ScanSearch, MousePointer2, Plus, Minus, Maximize, Undo2, CirclePlus, CircleMinus, Hand, ImageUp, ImageOff, RulerDimensionLine } from "lucide-react";
 import { useStore } from "../store";
 import { ISOLANTS } from "../data/catalogs";
-import { sharedWalls, wallInsulated } from "../utils/adjacency";
+import { sharedWalls, wallInsulantId, wallInsulated } from "../utils/adjacency";
 import { PLACO_T, wallGeometry } from "../utils/wallLayers";
 import { isolantColor } from "../utils/scene3d";
 import type { Floor, Pt, Stair } from "../types";
@@ -25,6 +25,9 @@ import {
 } from "../utils/geometry";
 import { centroid } from "../utils/geometry";
 import { roomEdges } from "../utils/surfaces";
+import { WALL_KINDS, wallKindOf } from "../utils/wallKinds";
+import { bgRect } from "../utils/planBackground";
+import { CARREZ_MIN_H, hasRampants, rampantRunTo, roofLines, roofModel } from "../utils/roof";
 import { OPENING_COLOR, openingSpan, placeOpenings, snapToEdge } from "../utils/openings";
 
 function pointInPoly(p: Pt, poly: Pt[]) {
@@ -37,7 +40,14 @@ function pointInPoly(p: Pt, poly: Pt[]) {
   return inside;
 }
 
-export type PlanTool = "hand" | "select" | "poly" | "rect" | "scale" | "addpt" | "delpt";
+export type PlanTool = "hand" | "select" | "poly" | "rect" | "scale" | "addpt" | "delpt" | "measure";
+
+/** Élément sur lequel on a double-cliqué : le panneau d'édition correspondant s'ouvre et s'affiche à sa hauteur. */
+export type ToolTarget =
+  | { kind: "opening"; roomId: string; id: string }
+  | { kind: "wall"; roomId: string; edge: number }
+  | { kind: "room"; roomId: string }
+  | { kind: "stair"; id: string };
 
 export function PlanCanvas({
   floor,
@@ -60,6 +70,10 @@ export function PlanCanvas({
   onScale,
   onImport,
   onReanalyze,
+  onOpenTool,
+  onChangeBackground,
+  onRemoveBackground,
+  onPatchBackground,
   busy,
   opacity,
   setOpacity,
@@ -67,8 +81,8 @@ export function PlanCanvas({
   floor: Floor;
   tool: PlanTool;
   setTool: (t: PlanTool) => void;
-  sel: { kind: "room" | "part"; id: string } | null;
-  setSel: (s: { kind: "room" | "part"; id: string } | null) => void;
+  sel: { kind: "room"; id: string } | null;
+  setSel: (s: { kind: "room"; id: string } | null) => void;
   hoveredEdge?: number | null;
   /** Ouverture (porte, fenêtre, passage…) sélectionnée, déplaçable le long des parois de la pièce sélectionnée. */
   selOpening?: string | null;
@@ -89,6 +103,12 @@ export function PlanCanvas({
   onScale: (px: number, meters: number) => void;
   onImport: (src: string) => void;
   onReanalyze: () => void;
+  /** Double-clic sur un élément du plan (ouverture, mur, pièce, escalier). */
+  onOpenTool?: (t: ToolTarget) => void;
+  /** Remplace seulement l'image de fond : les pièces ne sont ni relues ni modifiées. */
+  onChangeBackground: (src: string) => void;
+  onRemoveBackground: () => void;
+  onPatchBackground: (p: { planImageScale?: number; planImageX?: number; planImageY?: number }) => void;
   busy: boolean;
   opacity: number;
   setOpacity: (n: number) => void;
@@ -101,6 +121,38 @@ export function PlanCanvas({
   const [scaleVal, setScaleVal] = useState("4.50");
   const [moving, setMoving] = useState<{ id: string; last: Pt; start: Pt; pts0: Pt[] } | null>(null);
   const [dragV, setDragV] = useState<{ id: string; i: number } | null>(null);
+  /**
+   * Mur(s) tiré(s) : les parois choisies se déplacent toutes du même vecteur. Si elles sont parallèles, le mouvement
+   * est limité à la perpendiculaire (axis) ; sinon il est libre. Les coins et les pièces collées suivent.
+   */
+  const [dragE, setDragE] = useState<{
+    start: Pt;
+    axis: Pt | null;
+    a0: Pt;
+    walls: string[];
+    parts: { id: string; pts0: Pt[]; idxs: number[] }[];
+  } | null>(null);
+  /** Murs sélectionnés (Maj/Ctrl + clic) pour les déplacer ensemble : clés « idPièce:paroi ». */
+  const [selWalls, setSelWalls] = useState<string[]>([]);
+  /** Mode tactile : un simple clic sur un mur l'ajoute à la sélection (équivalent de Maj + clic). */
+  const [multiWall, setMultiWall] = useState(false);
+  /** Mesures de distance posées sur le plan (non enregistrées) et point de départ en cours. */
+  const [measures, setMeasures] = useState<{ a: Pt; b: Pt }[]>([]);
+  const [measStart, setMeasStart] = useState<Pt | null>(null);
+  const [measCursor, setMeasCursor] = useState<Pt | null>(null);
+  /** Double-clic maison : deux appuis rapides sur le même élément (fiable même si le panneau se met à jour entre les deux). */
+  const lastTap = useRef<{ key: string; t: number } | null>(null);
+  const tapTwice = (key: string) => {
+    const now = Date.now();
+    const l = lastTap.current;
+    lastTap.current = { key, t: now };
+    if (l && l.key === key && now - l.t < 450) {
+      lastTap.current = null;
+      return true;
+    }
+    return false;
+  };
+  const [pullNeighbors, setPullNeighbors] = useState(true);
   const [dragO, setDragO] = useState<{ roomId: string; id: string } | null>(null);
   const [dragS, setDragS] = useState<{ id: string; last: Pt } | null>(null);
   const { undo, canUndo, project, patchSettings } = useStore();
@@ -167,6 +219,7 @@ export function PlanCanvas({
     };
     setMoving(null);
     setDragV(null);
+    setDragE(null);
     setDragO(null);
     setDragS(null);
     setRect(null);
@@ -181,6 +234,67 @@ export function PlanCanvas({
       /* ignore */
     }
     if (pointersRef.current.size === 2) startPinch();
+  };
+
+  /** Prépare le tirage d'un ou plusieurs murs : coins concernés dans chaque pièce, y compris ceux des pièces collées. */
+  const startWallDrag = (roomId: string, edge: number, start: Pt) => {
+    const key = `${roomId}:${edge}`;
+    const group = selWalls.length > 1 && selWalls.includes(key) ? selWalls : [key];
+    if (group.length === 1) setSelWalls([]);
+    const idxsBy = new Map<string, Set<number>>();
+    const pts0By = new Map<string, Pt[]>();
+    const ptsOf = (id: string) => {
+      let v = pts0By.get(id);
+      if (!v) {
+        const r = floor.rooms.find((x) => x.id === id);
+        v = r ? pointsForRoom(r, scale) : [];
+        pts0By.set(id, v);
+      }
+      return v;
+    };
+    const add = (id: string, k: number) => {
+      if (!idxsBy.has(id)) idxsBy.set(id, new Set());
+      idxsBy.get(id)!.add(k);
+    };
+    const units: Pt[] = [];
+    let a0: Pt | null = null;
+    for (const w of group) {
+      const [rid, e] = [w.slice(0, w.lastIndexOf(":")), Number(w.slice(w.lastIndexOf(":") + 1))];
+      const pts0 = ptsOf(rid);
+      const n = pts0.length;
+      if (!n || e >= n) continue;
+      const a = pts0[e];
+      const b = pts0[(e + 1) % n];
+      const len = Math.hypot(b.x - a.x, b.y - a.y);
+      if (len < 1e-6) continue;
+      const u = { x: (b.x - a.x) / len, y: (b.y - a.y) / len };
+      units.push(u);
+      if (!a0) a0 = a;
+      add(rid, e);
+      add(rid, (e + 1) % n);
+      if (pullNeighbors) {
+        const nrm = { x: u.y, y: -u.x };
+        for (const r2 of floor.rooms) {
+          if (r2.id === rid) continue;
+          ptsOf(r2.id).forEach((v, k) => {
+            const t = (v.x - a.x) * u.x + (v.y - a.y) * u.y;
+            const off = Math.abs((v.x - a.x) * nrm.x + (v.y - a.y) * nrm.y);
+            if (off <= 1.5 && t >= -1.5 && t <= len + 1.5) add(r2.id, k);
+          });
+        }
+      }
+    }
+    if (!a0 || !units.length) return;
+    const parallel = units.every((u) => Math.abs(u.x * units[0].y - u.y * units[0].x) < 0.02);
+    const axis = parallel ? { x: units[0].y, y: -units[0].x } : null;
+    setSel({ kind: "room", id: roomId });
+    setDragE({
+      start,
+      axis,
+      a0,
+      walls: group,
+      parts: [...idxsBy.entries()].map(([id, set]) => ({ id, pts0: ptsOf(id), idxs: [...set] })),
+    });
   };
 
   const releasePointer = (e: React.PointerEvent) => {
@@ -198,7 +312,8 @@ export function PlanCanvas({
     pointersRef.current.delete(e.pointerId);
     if (pointersRef.current.size < 2) pinchRef.current = null;
     if (pointersRef.current.size === 0) {
-      if (moving || dragV || rect) window.setTimeout(() => onSettle?.(), 80);
+      if (moving || dragV || dragE || rect) window.setTimeout(() => onSettle?.(), 80);
+      if (dragE) setHint("");
       if (rect) {
         const x = Math.min(rect.a.x, rect.b.x);
         const y = Math.min(rect.a.y, rect.b.y);
@@ -209,6 +324,7 @@ export function PlanCanvas({
       }
       setMoving(null);
       setDragV(null);
+      setDragE(null);
       setDragO(null);
       setDragS(null);
       setSnapMark(null);
@@ -307,7 +423,7 @@ export function PlanCanvas({
     // murs extérieurs : de l'intérieur vers l'extérieur = placo, isolant, brique (ou plaque si mur sans brique)
     // les couches de deux murs voisins se rejoignent en biseau (onglet) à chaque coin
     for (const r of floor.rooms) {
-      const g = wallGeometry(r, scale);
+      const g = wallGeometry(r, scale, floor.rooms);
       const { pts, info, U, corner } = g;
       const n = pts.length;
       if (n < 3) continue;
@@ -323,10 +439,9 @@ export function PlanCanvas({
         const b = pts[(i + 1) % n];
         if (!e || U[i].len < 1e-6) return;
         if (e.exterior) {
-          const openWall = r.wallTypes?.[String(i)] === "none";
           if (e.passage) {
-            // mur brut ou paroi sans placo : on dessine la brique seule (rien n'est compté pour l'isolant ni le placo)
-            if (!openWall) out.push(<path key={`bn${r.id}${i}`} d={band(i, 0, tBrique)} fill={C_BRIQUE} stroke="#7c2d12" strokeWidth={0.8} vectorEffect="non-scaling-stroke" />);
+            // brique seule : la brique est dessinée sans doublage ; mur fictif : seul le trait pointillé du type de mur
+            if (r.wallTypes?.[String(i)] !== "none") out.push(<path key={`bn${r.id}${i}`} d={band(i, 0, tBrique)} fill={C_BRIQUE} stroke="#7c2d12" strokeWidth={0.8} vectorEffect="non-scaling-stroke" />);
           } else {
             const d = tPlaco;
             out.push(<path key={`p${r.id}${i}`} d={band(i, 0, tPlaco)} fill={C_PLACO} stroke="#9ca3af" strokeWidth={0.6} vectorEffect="non-scaling-stroke" />);
@@ -352,9 +467,24 @@ export function PlanCanvas({
             }
           }
         }
-        if (e.passage && e.exterior && r.wallStruct?.[String(i)] !== "nu") {
-          out.push(<line key={`np${r.id}${i}`} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#dc2626" strokeWidth={2} strokeDasharray="6 4" vectorEffect="non-scaling-stroke" />);
-        }
+        // trait de couleur sur la face de la paroi : 1 couleur / 1 style par type de mur (extérieur, cloison, doublage, fictif)
+        const kind = wallKindOf(r, i, scale);
+        const meta = WALL_KINDS.find((k) => k.id === kind)!;
+        out.push(
+          <line
+            key={`kind${r.id}${i}`}
+            x1={a.x}
+            y1={a.y}
+            x2={b.x}
+            y2={b.y}
+            stroke={meta.color}
+            strokeWidth={kind === "cloison" ? 2 : 3}
+            strokeDasharray={kind === "aucun" ? "2 5" : kind === "doublage" ? "10 4" : kind === "brique" ? "5 3" : undefined}
+            strokeLinecap="butt"
+            vectorEffect="non-scaling-stroke"
+            style={{ pointerEvents: "none" }}
+          />,
+        );
       });
     }
     // cloisons entre deux pièces : placo, isolant de cloison (ou ossature vide), placo — centrées sur la limite commune
@@ -370,7 +500,8 @@ export function PlanCanvas({
         continue;
       }
       const ins = wallInsulated(floor, w);
-      const core = ins ? tCloIso : (70 / 1000) * scale;
+      const pick = ins ? isoList.find((i) => i.id === wallInsulantId(floor, w)) : undefined;
+      const core = ins ? (pick ? (pick.thickness / 1000) * scale : tCloIso) : (70 / 1000) * scale;
       const T = core + 2 * tPlaco;
       const k = `c${w.roomAId}${w.edgeA}${w.roomBId}${w.edgeB}`;
       out.push(<path key={`${k}a`} d={strip(w.p0, w.p1, nx, ny, -T / 2, -T / 2 + tPlaco)} fill={C_PLACO} stroke="#9ca3af" strokeWidth={0.6} vectorEffect="non-scaling-stroke" />);
@@ -397,6 +528,9 @@ export function PlanCanvas({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        setMeasStart(null);
+        setMeasCursor(null);
+        setSelWalls([]);
         setDraft([]);
         setRect(null);
         setScalePts([]);
@@ -449,6 +583,9 @@ export function PlanCanvas({
         <IconBtn active={tool === "scale"} onClick={() => setTool("scale")} title="Cote / échelle">
           <Ruler size={16} />
         </IconBtn>
+        <IconBtn active={tool === "measure"} onClick={() => { setTool(tool === "measure" ? "select" : "measure"); setMeasStart(null); }} title="Mesurer une distance : clique deux points (Maj = à l'horizontale / verticale)">
+          <RulerDimensionLine size={16} />
+        </IconBtn>
         <IconBtn active={tool === "addpt"} onClick={() => setTool(tool === "addpt" ? "select" : "addpt")} title="Ajouter un point : clique sur une paroi (ou clic droit)">
           <CirclePlus size={16} />
         </IconBtn>
@@ -474,6 +611,27 @@ export function PlanCanvas({
             }}
           />
         </label>
+        <label className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl text-stone-600 hover:bg-paper-2" title="Changer le fond de plan (garde les pièces)">
+          <ImageUp size={16} />
+          <input
+            type="file"
+            accept="image/*"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = "";
+              if (!file) return;
+              const reader = new FileReader();
+              reader.onload = () => onChangeBackground(String(reader.result));
+              reader.readAsDataURL(file);
+            }}
+          />
+        </label>
+        {floor.planImage && (
+          <IconBtn active={false} onClick={onRemoveBackground} title="Retirer le fond de plan (garde les pièces)">
+            <ImageOff size={16} />
+          </IconBtn>
+        )}
         {floor.planImage && (
           <IconBtn active={false} onClick={onReanalyze} title="Relancer l'analyse">
             <ScanSearch size={16} />
@@ -484,8 +642,16 @@ export function PlanCanvas({
       <div className="absolute bottom-3 left-3 z-10 max-w-[80%] space-y-1 rounded-xl border border-rule bg-white/95 px-3 py-2 text-[11px] text-stone-600 shadow">
         <label className="flex items-center gap-1.5 font-semibold"><input type="checkbox" checked={aimant} onChange={(e) => setAimant(e.target.checked)} /> Aimant murs droits et angles droits</label>
         <label className="flex items-center gap-1.5 font-semibold"><input type="checkbox" checked={snapRoomsOn} onChange={(e) => setSnapRoomsOn(e.target.checked)} /> Coller aux pièces voisines (sans vide)</label>
+        <label className="flex items-center gap-1.5 font-semibold"><input type="checkbox" checked={pullNeighbors} onChange={(e) => setPullNeighbors(e.target.checked)} /> Tirer un mur entraîne les pièces collées</label>
+        <label className="flex items-center gap-1.5"><input type="checkbox" checked={multiWall} onChange={(e) => { setMultiWall(e.target.checked); if (!e.target.checked) setSelWalls([]); }} /> Sélection de plusieurs murs (sans touche Maj){selWalls.length ? ` — ${selWalls.length} choisi(s)` : ""}</label>
         <label className="flex items-center gap-1.5"><input type="checkbox" checked={clickRemove} onChange={(e) => setClickRemove(e.target.checked)} /> Clic gauche sur un point = le supprimer</label>
-        <div className="text-stone-400">Clic droit sur une paroi = ajouter un point · Ctrl+Z = retour</div>
+        <div className="text-stone-400">Glisser un mur = le tirer · Maj + clic = sélectionner plusieurs murs, puis les glisser ensemble (les coins suivent) · Clic droit sur une paroi = ajouter un point · Ctrl+Z = retour</div>
+        {tool === "measure" && (
+          <div className="flex items-center gap-2 font-semibold text-cyan-800">
+            Mesure : clique deux points (Maj = droit, Échap = annuler) — {measures.length} mesure(s)
+            {measures.length > 0 && <button type="button" className="rounded border border-rule px-2 py-0.5 font-normal hover:bg-paper-2" onClick={() => { setMeasures([]); setMeasStart(null); }}>Effacer</button>}
+          </div>
+        )}
         {hint && <div className="font-semibold text-amber-700">{hint}</div>}
       </div>
 
@@ -502,8 +668,12 @@ export function PlanCanvas({
             {l}
           </div>
         ))}
-        <div className="flex items-center gap-1.5"><span className="inline-block h-0 w-4 shrink-0 border-t-2 border-dashed border-red-600" /> Sans placo / passage</div>
-        <div className="text-stone-500">Brique seule = mur brut (ni isolant, ni placo)</div>
+        <div className="mt-1 font-semibold">Types de mur (trait sur la paroi)</div>
+        <div className="flex items-center gap-1.5"><span className="inline-block h-0 w-4 shrink-0 border-t-[3px] border-solid" style={{ borderColor: "#b4553a" }} /> Mur extérieur</div>
+        <div className="flex items-center gap-1.5"><span className="inline-block h-0 w-4 shrink-0 border-t-[3px] border-dashed" style={{ borderColor: "#78350f" }} /> Brique seule (non doublée)</div>
+        <div className="flex items-center gap-1.5"><span className="inline-block h-0 w-4 shrink-0 border-t-2 border-solid" style={{ borderColor: "#2563eb" }} /> Mur intérieur (cloison)</div>
+        <div className="flex items-center gap-1.5"><span className="inline-block h-0 w-4 shrink-0 border-t-[3px] border-dashed" style={{ borderColor: "#16a34a" }} /> Doublage isolant seul</div>
+        <div className="flex items-center gap-1.5"><span className="inline-block h-0 w-4 shrink-0 border-t-2 border-dotted" style={{ borderColor: "#dc2626" }} /> Mur fictif / passage (rien compté)</div>
         <label className="flex items-center gap-1.5 pt-0.5 font-semibold">
           <input type="checkbox" checked={showLen} onChange={(e) => setShowLen(e.target.checked)} /> Afficher les longueurs comptées
         </label>
@@ -526,6 +696,28 @@ export function PlanCanvas({
         />
         {fmtD(scale, 0)} px/m
       </div>
+
+      {floor.planImage && (
+        <details className="absolute right-3 top-14 z-10 rounded-xl border border-rule bg-white/95 px-3 py-1.5 text-[11px] text-stone-700 shadow">
+          <summary className="cursor-pointer font-semibold">Réglage du fond</summary>
+          <div className="mt-1.5 space-y-1">
+            <label className="flex items-center justify-between gap-2">
+              Échelle du fond (%)
+              <input type="number" min={5} max={1000} step={1} className="w-16 rounded border border-rule px-1 py-0.5" value={Math.round((floor.planImageScale ?? 1) * 1000) / 10} onChange={(e) => onPatchBackground({ planImageScale: Math.max(0.05, Number(e.target.value) / 100) })} />
+            </label>
+            <label className="flex items-center justify-between gap-2">
+              Décalage X (px)
+              <input type="number" step={5} className="w-16 rounded border border-rule px-1 py-0.5" value={Math.round(floor.planImageX ?? 0)} onChange={(e) => onPatchBackground({ planImageX: Number(e.target.value) })} />
+            </label>
+            <label className="flex items-center justify-between gap-2">
+              Décalage Y (px)
+              <input type="number" step={5} className="w-16 rounded border border-rule px-1 py-0.5" value={Math.round(floor.planImageY ?? 0)} onChange={(e) => onPatchBackground({ planImageY: Number(e.target.value) })} />
+            </label>
+            <button type="button" className="w-full rounded border border-rule px-2 py-0.5 hover:bg-paper-2" onClick={() => onPatchBackground({ planImageScale: 1, planImageX: 0, planImageY: 0 })}>Réinitialiser</button>
+            <p className="max-w-[190px] text-stone-400">Seul le fond bouge : les pièces et les cotes restent en place.</p>
+          </div>
+        </details>
+      )}
 
       {!floor.planImage && (
         <div className="pointer-events-none absolute inset-0 z-[5] flex items-center justify-center">
@@ -559,6 +751,7 @@ export function PlanCanvas({
           setCam({ x: nx, y: ny, w: nw, h: nh });
         }}
         onPointerDown={(e) => {
+          if (selWalls.length) setSelWalls([]);
           track(e);
           if (pinchRef.current) return;
           if (e.button === 1 || e.altKey || e.shiftKey || tool === "hand") {
@@ -625,6 +818,17 @@ export function PlanCanvas({
             const sn = snapRooms(p);
             setRect({ a: sn.p, b: sn.p });
           }
+          if (tool === "measure") {
+            let q = snapRooms(p).p;
+            if (measStart && e.shiftKey) q = Math.abs(q.x - measStart.x) > Math.abs(q.y - measStart.y) ? { x: q.x, y: measStart.y } : { x: measStart.x, y: q.y };
+            if (!measStart) setMeasStart(q);
+            else {
+              if (dist(measStart, q) > 1) setMeasures((m) => [...m, { a: measStart, b: q }]);
+              setMeasStart(null);
+              setMeasCursor(null);
+            }
+            return;
+          }
           if (tool === "scale") {
             const next = [...scalePts, p].slice(-2);
             setScalePts(next);
@@ -658,6 +862,11 @@ export function PlanCanvas({
             panRef.current = { x: e.clientX, y: e.clientY };
             return;
           }
+          if (tool === "measure") {
+            let q = snapRooms(p).p;
+            if (measStart && e.shiftKey) q = Math.abs(q.x - measStart.x) > Math.abs(q.y - measStart.y) ? { x: q.x, y: measStart.y } : { x: measStart.x, y: q.y };
+            setMeasCursor(q);
+          }
           if (tool === "poly" && draft.length > 0) {
             const sn = snapRooms(p, undefined, draft);
             setCursor(sn.p);
@@ -676,6 +885,35 @@ export function PlanCanvas({
               onPatch(moving.id, off ? translate(moved, off.dx, off.dy) : moved);
               setSnapMark(off ? { p: { x: moved[0].x + off.dx, y: moved[0].y + off.dy }, kind: "vertex" } : null);
             }
+          }
+          if (dragE) {
+            const stepPx = Math.max(scale / 100, 1e-6); // 1 cm
+            let v: Pt;
+            if (dragE.axis) {
+              let d = (p.x - dragE.start.x) * dragE.axis.x + (p.y - dragE.start.y) * dragE.axis.y;
+              d = Math.round(d / stepPx) * stepPx;
+              if (snapRoomsOn) {
+                // aimant : s'aligne sur un coin d'une autre pièce (même alignement que son mur)
+                const moved = new Set(dragE.parts.map((x) => x.id));
+                const thr = unitsPerPx() * 7;
+                let best: number | null = null;
+                for (const r2 of floor.rooms) {
+                  if (moved.has(r2.id)) continue;
+                  for (const q of pointsForRoom(r2, scale)) {
+                    const target = (q.x - dragE.a0.x) * dragE.axis.x + (q.y - dragE.a0.y) * dragE.axis.y;
+                    if (Math.abs(target - d) < thr && (best === null || Math.abs(target - d) < Math.abs(best - d))) best = target;
+                  }
+                }
+                if (best !== null) d = best;
+              }
+              v = { x: dragE.axis.x * d, y: dragE.axis.y * d };
+            } else {
+              v = { x: Math.round((p.x - dragE.start.x) / stepPx) * stepPx, y: Math.round((p.y - dragE.start.y) / stepPx) * stepPx };
+            }
+            for (const part of dragE.parts) onPatch(part.id, part.pts0.map((q, k) => (part.idxs.includes(k) ? { x: q.x + v.x, y: q.y + v.y } : q)));
+            const cm1 = (n: number) => (Math.round((n / scale) * 1000) / 10).toLocaleString("fr-FR");
+            const lab = dragE.axis ? `${cm1(v.x * dragE.axis.x + v.y * dragE.axis.y)} cm` : `X ${cm1(v.x)} cm · Y ${cm1(v.y)} cm`;
+            setHint(`${dragE.walls.length > 1 ? `${dragE.walls.length} murs déplacés` : "Mur déplacé"} de ${lab}`);
           }
           if (dragV) {
             const r = floor.rooms.find((x) => x.id === dragV.id);
@@ -724,7 +962,7 @@ export function PlanCanvas({
       >
         <rect x={cam.x} y={cam.y} width={cam.w} height={cam.h} fill="#fbfcfa" />
         {floor.planImage && (
-          <image href={floor.planImage} width={vw} height={vh} opacity={opacity / 100} />
+          <image href={floor.planImage} x={bgRect(floor).x} y={bgRect(floor).y} width={bgRect(floor).w} height={bgRect(floor).h} preserveAspectRatio="none" opacity={opacity / 100} />
         )}
         <g className="pointer-events-none">{wallLayers()}</g>
         {floor.rooms.map((r) => {
@@ -749,15 +987,137 @@ export function PlanCanvas({
                   track(e);
                   if (pinchRef.current) return;
                   setSel({ kind: "room", id: r.id });
+                  setSelWalls([]);
+                  if (tapTwice(`room:${r.id}`)) {
+                    onOpenTool?.({ kind: "room", roomId: r.id });
+                    return;
+                  }
                   { const p0 = pt(e); setMoving({ id: r.id, last: p0, start: p0, pts0: pointsForRoom(r, scale) }); }
                 }}
-                onDoubleClick={(e) => {
-                  if (tool !== "select") return;
-                  e.stopPropagation();
-                  const hit = closestEdge(pts, pt(e));
-                  if (hit.dist < cam.w / 40) onPatch(r.id, insertOnEdge(pts, hit.edge, hit.hit));
-                }}
               />
+              {/* Rampants : pentes hachurées, ligne des 1,80 m (surface habitable) et faîtage */}
+              {hasRampants(r) &&
+                (() => {
+                  const rm = roofModel(r, scale);
+                  if (!rm) return null;
+                  const { lines } = roofLines(r, scale);
+                  const fsR = cam.w / 70;
+                  const toPx = (q: Pt) => ({ x: q.x * scale, y: q.y * scale });
+                  const clipId = `rc-${r.id}`;
+                  return (
+                    <g style={{ pointerEvents: "none" }}>
+                      <defs>
+                        <clipPath id={clipId}><path d={polyPath(pts)} /></clipPath>
+                        <pattern id={`rh-${r.id}`} width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                          <line x1="0" y1="0" x2="0" y2="8" stroke="#d97706" strokeWidth="2.2" opacity="0.55" />
+                        </pattern>
+                      </defs>
+                      {rm.regions.map((g) => (
+                        <path key={`rg${g.edge}`} d={polyPath(g.poly.map(toPx))} fill={`url(#rh-${r.id})`} stroke="none" />
+                      ))}
+                      <g clipPath={`url(#${clipId})`}>
+                        {lines.map((l) => {
+                          const def = r.rampants?.[String(l.edge)];
+                          if (!def) return null;
+                          const P = { x: l.P.x * scale, y: l.P.y * scale };
+                          const Q = { x: P.x + l.u.x * 1e4, y: P.y + l.u.y * 1e4 };
+                          const P0 = { x: P.x - l.u.x * 1e4, y: P.y - l.u.y * 1e4 };
+                          const off = (d: number) => ({ x: l.n.x * d * scale, y: l.n.y * d * scale });
+                          const d180 = rampantRunTo(def.kneeCm, def.angleDeg, CARREZ_MIN_H);
+                          const dTop = rampantRunTo(def.kneeCm, def.angleDeg, r.height);
+                          return (
+                            <g key={`il${l.edge}`}>
+                              {def.kneeCm / 100 < CARREZ_MIN_H && (
+                                <line x1={P0.x + off(d180).x} y1={P0.y + off(d180).y} x2={Q.x + off(d180).x} y2={Q.y + off(d180).y} stroke="#7c3aed" strokeWidth={1.6} strokeDasharray="7 4" vectorEffect="non-scaling-stroke" />
+                              )}
+                              <line x1={P0.x + off(dTop).x} y1={P0.y + off(dTop).y} x2={Q.x + off(dTop).x} y2={Q.y + off(dTop).y} stroke="#92400e" strokeWidth={2} vectorEffect="non-scaling-stroke" />
+                            </g>
+                          );
+                        })}
+                      </g>
+                      {lines.map((l) => {
+                        const def = r.rampants?.[String(l.edge)];
+                        if (!def) return null;
+                        const a = pts[l.edge];
+                        const b = pts[(l.edge + 1) % pts.length];
+                        const mx = (a.x + b.x) / 2 + l.n.x * fsR * 1.6;
+                        const my = (a.y + b.y) / 2 + l.n.y * fsR * 1.6;
+                        const d180 = rampantRunTo(def.kneeCm, def.angleDeg, CARREZ_MIN_H);
+                        return (
+                          <g key={`rl${l.edge}`}>
+                            <text x={mx} y={my} textAnchor="middle" fontSize={fsR} fontWeight={700} fill="#92400e" stroke="#fff" strokeWidth={fsR * 0.25} paintOrder="stroke">
+                              pied-droit {fmtD(def.kneeCm / 100, 2)} m · {Math.round(def.angleDeg)}°
+                            </text>
+                            {def.kneeCm / 100 < CARREZ_MIN_H && (
+                              <text x={mx + l.n.x * d180 * scale} y={my + fsR * 1.1 + l.n.y * d180 * scale} textAnchor="middle" fontSize={fsR * 0.85} fill="#7c3aed" stroke="#fff" strokeWidth={fsR * 0.22} paintOrder="stroke">
+                                1,80 m
+                              </text>
+                            )}
+                          </g>
+                        );
+                      })}
+                    </g>
+                  );
+                })()}
+              {/* Tirer un mur : on attrape la paroi (pas les coins) et on la déplace perpendiculairement */}
+              {tool === "select" &&
+                pts.map((p, i) => {
+                  const q = pts[(i + 1) % pts.length];
+                  if (Math.hypot(q.x - p.x, q.y - p.y) < 1e-6) return null;
+                  return (
+                    <line
+                      key={`wd-${r.id}-${i}`}
+                      x1={p.x} y1={p.y} x2={q.x} y2={q.y}
+                      stroke={dragE?.walls.includes(`${r.id}:${i}`) || selWalls.includes(`${r.id}:${i}`) ? "#f2c230" : "transparent"}
+                      strokeOpacity={0.75}
+                      strokeWidth={dragE?.walls.includes(`${r.id}:${i}`) || selWalls.includes(`${r.id}:${i}`) ? 6 : 12}
+                      strokeLinecap="butt"
+                      vectorEffect="non-scaling-stroke"
+                      style={{ cursor: "move" }}
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        const key = `${r.id}:${i}`;
+                        if (e.shiftKey || e.ctrlKey || e.metaKey || multiWall) {
+                          // Maj / Ctrl + clic : ajouter ou retirer ce mur de la sélection
+                          setSelWalls((cur) => (cur.includes(key) ? cur.filter((x) => x !== key) : [...cur, key]));
+                          setSel({ kind: "room", id: r.id });
+                          return;
+                        }
+                        track(e);
+                        if (pinchRef.current) return;
+                        // une fenêtre / porte visée sur ce mur compte comme un clic sur l'ouverture
+                        const pp = pt(e);
+                        const tolO = unitsPerPx() * 9;
+                        const hitO = placeOpenings(r, scale).find((pl) => {
+                          const sp = openingSpan(r, scale, pl, pl.o.width);
+                          const dx = sp.b.x - sp.a.x;
+                          const dy = sp.b.y - sp.a.y;
+                          const l2 = dx * dx + dy * dy || 1;
+                          const t = Math.max(0, Math.min(1, ((pp.x - sp.a.x) * dx + (pp.y - sp.a.y) * dy) / l2));
+                          return Math.hypot(pp.x - (sp.a.x + dx * t), pp.y - (sp.a.y + dy * t)) < tolO;
+                        });
+                        if (hitO) {
+                          setSel({ kind: "room", id: r.id });
+                          setSelOpening?.(hitO.o.id);
+                          if (tapTwice(`op:${hitO.o.id}`)) {
+                            onOpenTool?.({ kind: "opening", roomId: r.id, id: hitO.o.id });
+                            return;
+                          }
+                          setDragO({ roomId: r.id, id: hitO.o.id });
+                          return;
+                        }
+                        if (tapTwice(`wall:${r.id}:${i}`)) {
+                          setSel({ kind: "room", id: r.id });
+                          onOpenTool?.({ kind: "wall", roomId: r.id, edge: i });
+                          return;
+                        }
+                        startWallDrag(r.id, i, pp);
+                      }}
+                    >
+                      <title>Glisser = tirer ce mur · Maj + clic = en sélectionner plusieurs pour les bouger ensemble</title>
+                    </line>
+                  );
+                })}
               {/* État des parois de la pièce sélectionnée : extérieur (vert), passage (pointillé), survol (jaune) */}
               {active &&
                 edgesInfo.map((ei) => {
@@ -889,6 +1249,10 @@ export function PlanCanvas({
                     if (pinchRef.current) return;
                     setSel({ kind: "room", id: r.id });
                     setSelOpening?.(pl.o.id);
+                    if (tapTwice(`op:${pl.o.id}`)) {
+                      onOpenTool?.({ kind: "opening", roomId: r.id, id: pl.o.id });
+                      return;
+                    }
                     setDragO({ roomId: r.id, id: pl.o.id });
                   };
                   return (
@@ -992,6 +1356,10 @@ export function PlanCanvas({
                 if (pinchRef.current) return;
                 setSelStair?.(st.id);
                 setSel(null);
+                if (tapTwice(`stair:${st.id}`)) {
+                  onOpenTool?.({ kind: "stair", id: st.id });
+                  return;
+                }
                 setDragS({ id: st.id, last: pt(e) });
               }}
             >
@@ -1039,6 +1407,35 @@ export function PlanCanvas({
             vectorEffect="non-scaling-stroke"
           />
         )}
+        {[...measures, ...(measStart && measCursor ? [{ a: measStart, b: measCursor }] : [])].map((m, i) => {
+          const live = i === measures.length && !!measStart && !!measCursor;
+          const len = dist(m.a, m.b) / scale;
+          const dx = Math.abs(m.b.x - m.a.x) / scale;
+          const dy = Math.abs(m.b.y - m.a.y) / scale;
+          const mx = (m.a.x + m.b.x) / 2;
+          const my = (m.a.y + m.b.y) / 2;
+          const fsM = cam.w / 60;
+          const ang = (Math.atan2(m.b.y - m.a.y, m.b.x - m.a.x) * 180) / Math.PI;
+          const flip = ang > 90 || ang < -90 ? 180 : 0;
+          const col = live ? "#f97316" : "#0e7490";
+          return (
+            <g key={`ms-${i}`} style={{ pointerEvents: "none" }}>
+              <line x1={m.a.x} y1={m.a.y} x2={m.b.x} y2={m.b.y} stroke={col} strokeWidth={2} strokeDasharray={live ? "6 4" : undefined} vectorEffect="non-scaling-stroke" />
+              <circle cx={m.a.x} cy={m.a.y} r={fsM * 0.22} fill={col} />
+              <circle cx={m.b.x} cy={m.b.y} r={fsM * 0.22} fill={col} />
+              <g transform={`translate(${mx} ${my}) rotate(${ang + flip})`}>
+                <text y={-fsM * 0.5} textAnchor="middle" fontSize={fsM} fontFamily="IBM Plex Mono" fontWeight={700} fill={col} stroke="#fff" strokeWidth={fsM * 0.28} paintOrder="stroke">
+                  {fmtD(len, 2)} m
+                </text>
+                {dx > 0.005 && dy > 0.005 && (
+                  <text y={fsM * 0.95} textAnchor="middle" fontSize={fsM * 0.68} fontFamily="IBM Plex Mono" fill="#475569" stroke="#fff" strokeWidth={fsM * 0.2} paintOrder="stroke">
+                    ↔ {fmtD(dx, 2)} · ↕ {fmtD(dy, 2)}
+                  </text>
+                )}
+              </g>
+            </g>
+          );
+        })}
         {scalePts.map((p, i) => (
           <circle key={i} cx={p.x} cy={p.y} r={5} fill="#23271f" />
         ))}

@@ -13,9 +13,10 @@ import { vmcPlanTotals } from "./vmcPlan";
 import { newSink, takeRef, trackPrices, type PriceSink } from "./priceTrack";
 import { resolveExtra } from "./extras";
 import { uid } from "./id";
-import { sharedWalls, wallInsulated, withAdjacency } from "./adjacency";
-import { roomLayerAreas } from "./wallLayers";
-import { allPartitions, allRooms, defaultElec, partitionArea, roomEdges, roomSurfaces, totals } from "./surfaces";
+import { sharedOverlaps, sharedWalls, wallInsulantId, wallInsulated, withAdjacency } from "./adjacency";
+import { roomLayerAreas, siblingRooms } from "./wallLayers";
+import { hasRampants, roofModel, specOf, rampantThermal } from "./roof";
+import { allRooms, defaultElec, roomEdges, roomSurfaces, totals } from "./surfaces";
 
 /** Suivi des prix lus pendant le calcul en cours (voir priceTrack.ts). */
 let activeSink: PriceSink | null = null;
@@ -262,10 +263,15 @@ export function compute(project: Project): CalcResult {
   }
 }
 
+/** Valeur moyenne (affichage) d'un réglage de rampant sur les pièces qui en ont. */
+function specOfAvg(rooms: Room[], key: "furringSpacingCm"): number {
+  const v = rooms.filter(hasRampants).map((r) => specOf(r)[key]);
+  return v.length ? Math.round(v.reduce((a, b) => a + b, 0) / v.length) : 0;
+}
+
 function computeInner(project: Project): CalcResult {
   const items: LineItem[] = [];
   const rooms = allRooms(project.floors);
-  const parts = allPartitions(project.floors);
   const surf = totals(project.floors);
   const S = project.settings;
   const isolants = S.isolants?.length ? S.isolants : ISOLANTS;
@@ -292,12 +298,12 @@ function computeInner(project: Project): CalcResult {
     const floorName = project.floors.find((f) => f.id === room.floorId)?.name ?? "";
     const rs = roomSurfaces(room);
     // murs extérieurs sans brique : une plaque supplémentaire côté extérieur, comme sur une cloison
-    const layers = roomLayerAreas(room, scaleByFloor.get(room.floorId) ?? roomScale, murIsoT);
+    const layers = roomLayerAreas(room, scaleByFloor.get(room.floorId) ?? roomScale, murIsoT, siblingRooms(project.floors, room));
     isoTotal += layers.isoM2;
     vaporTotal += layers.vaporM2;
     const outerPlaco = layers.outerM2;
     const placoWalls = room.placoWalls ? rs.wallsNet + outerPlaco : 0;
-    const placoCeil = room.placoCeiling ? rs.ceiling : 0;
+    const placoCeil = room.placoCeiling ? rs.ceiling + (hasRampants(room) && specOf(room).doublePlaco ? (rs.rampantM2 ?? 0) : 0) : 0;
     const placoM2 = placoWalls + placoCeil;
     const plaqueM2 = plaqueSize(room.placoType).m2;
     const plaques = plaqueM2 > 0 ? waste(placoM2, S.placo.wastePct) / plaqueM2 : 0;
@@ -335,7 +341,7 @@ function computeInner(project: Project): CalcResult {
     let grossAll = 0;
 
     for (const e of edges) {
-      const surface = e.lengthM * room.height;
+      const surface = e.lengthM * e.heightM;
       grossAll += surface;
       if (e.passage) {
         placoPassageM2 += surface;
@@ -366,13 +372,13 @@ function computeInner(project: Project): CalcResult {
     if (room.placoCeiling) {
       const key = room.placoType === "hydro" ? "hydro" : "ba13";
       const cur = byPlaque.get(key) ?? { m2: 0, rooms: [] };
-      cur.m2 += rs.ceiling;
-      cur.rooms.push(room.name + " (plafond)");
+      cur.m2 += rs.ceiling + (hasRampants(room) && specOf(room).doublePlaco ? (rs.rampantM2 ?? 0) : 0);
+      cur.rooms.push(room.name + (hasRampants(room) ? " (rampants + plafond)" : " (plafond)"));
       byPlaque.set(key, cur);
     }
     // murs extérieurs sans brique : plaque supplémentaire côté extérieur
     if (room.placoWalls) {
-      const outer = roomLayerAreas(room, scaleByFloor.get(room.floorId) ?? roomScale, murIsoT).outerM2;
+      const outer = roomLayerAreas(room, scaleByFloor.get(room.floorId) ?? roomScale, murIsoT, siblingRooms(project.floors, room)).outerM2;
       if (outer > 0) {
         const key = room.placoType === "hydro" ? "hydro" : "ba13";
         const cur = byPlaque.get(key) ?? { m2: 0, rooms: [] };
@@ -383,7 +389,7 @@ function computeInner(project: Project): CalcResult {
     }
     const extLen = edges.filter((e) => e.exterior && !e.passage).reduce((s, e) => s + e.lengthM, 0);
     if (extLen > 0) resilienteM += extLen;
-    corniereM += edges.filter((e) => !e.passage).length * room.height * 0.25;
+    corniereM += edges.filter((e) => !e.passage).reduce((a, e) => a + e.heightM, 0) * 0.25;
   }
 
   // Reprise des surfaces de placo des pièces (hors cloisons) par type
@@ -406,68 +412,68 @@ function computeInner(project: Project): CalcResult {
   let rail70m = 0;
   let doorReinforcements = 0;
 
-  // Une cloison saisie à la main entre deux pièces dessinées qui se touchent : les plaques de ses deux faces
-  // sont déjà comptées dans chaque pièce, on ne les recompte pas (l'ossature et l'isolant restent comptés).
-  const touching = new Set<string>();
-  for (const f of project.floors) for (const w of sharedWalls(f)) touching.add([w.roomAId, w.roomBId].sort().join("|"));
-  for (const p of parts) {
-    const face = partitionArea(p);
-    const facesCoveredByRooms = !!p.roomAId && !!p.roomBId && touching.has([p.roomAId, p.roomBId].sort().join("|"));
-    const faces = facesCoveredByRooms ? 0 : face * 2;
-    const t =
-      p.type === "hydro" || p.type === "hydro_phonique"
-        ? "hydro"
-        : p.type === "phonique"
-          ? "phonique"
-          : p.type === "coupe_feu"
-            ? "feu"
-            : "ba13";
-    cloisonM2ByType[t] = (cloisonM2ByType[t] ?? 0) + faces;
-    const spacing = S.placo.montantSpacing;
-    const montants = Math.ceil(p.length / spacing) + 1 + p.doorCount * 2;
-    const lmMontants = montants * p.height;
-    if (p.thickness <= 48) montant48m += lmMontants;
-    else if (p.thickness <= 70) montant70m += lmMontants;
-    else montant90m += lmMontants;
-    const rails = p.length * 2;
-    if (p.thickness <= 48) rail48m += rails;
-    else rail70m += rails;
-    resilienteM += p.length * 2 + p.height * 2;
-    doorReinforcements += p.doorCount;
-  }
-
   let autoCloisonIsolM2 = 0;
+  // isolant de cloison par produit : "" = celui des réglages, sinon l'isolant choisi pour la cloison
+  const cloisonIsolByProduct = new Map<string, number>();
+  const addCloisonIsol = (id: string | undefined, m2: number) => {
+    autoCloisonIsolM2 += m2;
+    cloisonIsolByProduct.set(id ?? "", (cloisonIsolByProduct.get(id ?? "") ?? 0) + m2);
+  };
   // Murs extérieurs sans brique (ossature) : rails et montants comptés comme pour une cloison
   for (const f of project.floors)
     for (const r of f.rooms)
       roomEdges(r, f.planScale || 40).forEach((e) => {
         if (!e.exterior || e.passage || r.wallStruct?.[String(e.index)] !== "ossature") return;
-        const h = r.height || 2.5;
+        const h = e.heightM || r.height || 2.5;
         montant70m += (Math.ceil(e.lengthM / S.placo.montantSpacing) + 1) * h;
         rail70m += e.lengthM * 2;
         resilienteM += e.lengthM * 2 + h * 2;
       });
-  // Cloisons détectées entre deux pièces qui se touchent : l'ossature est comptée une seule fois par cloison
-  // (les plaques des deux faces sont déjà comptées dans chaque pièce). Un passage déclaré ne compte pas de cloison,
-  // et une cloison déjà saisie à la main entre les deux mêmes pièces n'est pas recomptée.
+  // Toutes les cloisons viennent des murs du plan (plus de saisie à part) :
+  //  - deux pièces qui se touchent = UNE cloison : ossature et isolant comptés une seule fois, plaques sur chaque face
+  //    (déjà comptées dans chaque pièce) ; un passage déclaré ne compte rien ;
+  //  - un mur « intérieur » qui ne touche aucune pièce dessinée = une cloison complète : ossature, isolant et la
+  //    2e face de plaques (la 1re est comptée avec la pièce).
+  const addCloisonOssature = (lengthM: number, h: number, doors: number) => {
+    montant70m += (Math.ceil(lengthM / S.placo.montantSpacing) + 1 + doors * 2) * h;
+    rail70m += lengthM * 2;
+    resilienteM += lengthM * 2 + h * 2;
+    doorReinforcements += doors;
+  };
   for (const f of project.floors) {
+    const sc = f.planScale || 40;
     for (const w of sharedWalls(f)) {
       if (w.passage) continue;
-      if (f.partitions.some((p) => (p.roomAId === w.roomAId && p.roomBId === w.roomBId) || (p.roomAId === w.roomBId && p.roomBId === w.roomAId))) continue;
       const ra = f.rooms.find((r) => r.id === w.roomAId);
-      const h = ra?.height || f.height || 2.5;
-      montant70m += (Math.ceil(w.lengthM / S.placo.montantSpacing) + 1) * h;
-      rail70m += w.lengthM * 2;
-      resilienteM += w.lengthM * 2 + h * 2;
-      // isolant de cloison : par défaut sur toutes les cloisons détectées, sauf celles décochées ; portes et ouvertures déduites
+      const rb = f.rooms.find((r) => r.id === w.roomBId);
+      const hA = ra ? roomEdges(ra, f.planScale || 40)[w.edgeA]?.heightM : undefined;
+      const hB = rb ? roomEdges(rb, f.planScale || 40)[w.edgeB]?.heightM : undefined;
+      const h = hA != null && hB != null ? (hA + hB) / 2 : (hA ?? hB ?? ra?.height ?? f.height ?? 2.5);
+      const doorsOn = (r: typeof ra, edge: number) => (r?.openings ?? []).filter((o) => o.edge === edge && o.wall === "cloison" && o.type === "porte").length;
+      addCloisonOssature(w.lengthM, h, doorsOn(ra, w.edgeA) + doorsOn(rb, w.edgeB));
+      // isolant de cloison : par défaut sur toutes les cloisons, sauf celles décochées ; portes et ouvertures déduites
       if (wallInsulated(f, w)) {
-        const rb = f.rooms.find((r) => r.id === w.roomBId);
         const open = [ra?.openings.filter((o) => o.edge === w.edgeA), rb?.openings.filter((o) => o.edge === w.edgeB)]
           .flat()
           .filter((o): o is NonNullable<typeof o> => !!o && o.wall === "cloison")
           .reduce((a, o) => a + o.width * o.height, 0);
-        autoCloisonIsolM2 += Math.max(0, w.lengthM * h - open);
+        addCloisonIsol(wallInsulantId(f, w), Math.max(0, w.lengthM * h - open));
       }
+    }
+    for (const r of f.rooms) {
+      if (!r.placoWalls || !r.points || r.points.length < 3) continue;
+      const ov = sharedOverlaps(f, r);
+      roomEdges(r, sc).forEach((e) => {
+        if (e.exterior || e.passage) return;
+        const free = Math.max(0, e.lengthM - (ov.get(e.index) ?? 0));
+        if (free < 0.1) return;
+        const h = e.heightM || r.height || 2.5;
+        const doors = (r.openings ?? []).filter((o) => o.edge === e.index && o.wall === "cloison" && o.type === "porte").length;
+        addCloisonOssature(free, h, doors);
+        const t = e.placoType === "none" ? "ba13" : e.placoType;
+        cloisonM2ByType[t] = (cloisonM2ByType[t] ?? 0) + free * h;
+        if (r.wallInsul?.[String(e.index)] !== false) addCloisonIsol(r.wallInsulId?.[String(e.index)], free * h);
+      });
     }
   }
 
@@ -569,7 +575,8 @@ function computeInner(project: Project): CalcResult {
       (s, r) =>
         s +
         roomEdges(r, scaleByFloor.get(r.floorId) ?? roomScale)
-          .filter((e) => e.exterior && !e.passage)
+          // doublage isolant seul (sans brique) : ses rails et montants sont déjà comptés avec l'ossature, ni appuis ni F530
+          .filter((e) => e.exterior && !e.passage && r.wallStruct?.[String(e.index)] !== "ossature")
           .reduce((a, e) => a + e.lengthM, 0),
       0,
     );
@@ -577,37 +584,39 @@ function computeInner(project: Project): CalcResult {
     const appuis = Math.ceil(
       rooms.reduce((s, r) => {
         const len = roomEdges(r, scaleByFloor.get(r.floorId) ?? roomScale)
-          .filter((e) => e.exterior && !e.passage)
+          .filter((e) => e.exterior && !e.passage && r.wallStruct?.[String(e.index)] !== "ossature")
           .reduce((a, e) => a + e.lengthM, 0);
-        if (len <= 0) return s;
+        if (len <= 0.05) return s;
         const nMont = Math.ceil(len / S.isolation.appuisHSpacing) + 1;
         const nVert = Math.max(2, Math.ceil(r.height / S.isolation.appuisVSpacing) + 1);
         return s + nMont * nVert;
       }, 0),
     );
-    items.push(item("isolation", "Système de pose", "Appuis d'isolation", `entraxe ${S.isolation.appuisHSpacing * 100} cm / ${S.isolation.appuisVSpacing} m`, "u", appuis, S.isolation.prices.appui));
-    items.push(item("isolation", "Système de pose", `Montants / fourrures F530 (${S.isolation.railLength || 3} m)`, "GTL + support placo", "u", Math.ceil(waste(montants * 2.5, 8) / (S.isolation.railLength || 3)), S.isolation.prices.montant_f530, `GTL ${S.isolation.gtlMm} mm`));
-    items.push(item("isolation", "Système de pose", "Chevilles isolation / frappe", "boîte 100", "boîte", Math.ceil(appuis / 100), S.isolation.prices.cheville_isolation_100));
+    if (appuis > 0) items.push(item("isolation", "Système de pose", "Appuis d'isolation", `entraxe ${S.isolation.appuisHSpacing * 100} cm / ${S.isolation.appuisVSpacing} m`, "u", appuis, S.isolation.prices.appui));
+    if (montants > 0) items.push(item("isolation", "Système de pose", `Montants / fourrures F530 (${S.isolation.railLength || 3} m)`, "GTL + support placo", "u", Math.ceil(waste(montants * 2.5, 8) / (S.isolation.railLength || 3)), S.isolation.prices.montant_f530, `GTL ${S.isolation.gtlMm} mm`));
+    if (appuis > 0) items.push(item("isolation", "Système de pose", "Chevilles isolation / frappe", "boîte 100", "boîte", Math.ceil(appuis / 100), S.isolation.prices.cheville_isolation_100));
     items.push(item("isolation", "Étanchéité à l'air", "Pare-vapeur / frein-vapeur", "m²", "m²", Math.ceil(waste(vaporTotal > 0.05 ? vaporTotal : extM2, 15)), S.isolation.prices.pare_vapeur_m2, "Côté chaud, continu, marouflé"));
     items.push(item("isolation", "Étanchéité à l'air", "Scotch d'étanchéité", "rouleau 60 m", "rouleau", Math.max(2, Math.ceil(extM2 / 25)), S.isolation.prices.scotch_etanche_60m));
     items.push(item("isolation", "Étanchéité à l'air", "Mastic d'étanchéité", "cartouche", "u", Math.max(4, Math.ceil(extM2 / 20)), S.isolation.prices.mastic_etanche));
     items.push(item("isolation", "Étanchéité à l'air", "Rosaces / manchons étanches", "passages de câbles", "u", Math.max(10, rooms.length * 4), S.isolation.prices.rosace_etanche));
   }
 
-  const cloisonIsolM2 = parts.filter((p) => p.insulated).reduce((s, p) => s + partitionArea(p), 0) + autoCloisonIsolM2;
-  if (cloisonIsolM2 > 0.1) {
-    const panelM2 = cloisonIsolant.panelL * cloisonIsolant.panelW;
+  // une ligne par isolant : celui des réglages + ceux choisis cloison par cloison
+  for (const [id, m2] of cloisonIsolByProduct) {
+    if (m2 <= 0.1) continue;
+    const iso = id ? findIsolant(isolants, id) : cloisonIsolant;
+    const panelM2 = iso.panelL * iso.panelW;
     items.push(
       item(
         "isolation",
         "Cloisons",
-        cloisonIsolant.name,
-        `${cloisonIsolant.thickness} mm — R = ${rValue(cloisonIsolant.lambda, cloisonIsolant.thickness).toFixed(2)}`,
+        iso.name,
+        `${iso.thickness} mm — R = ${rValue(iso.lambda, iso.thickness).toFixed(2)}`,
         "panneau",
-        Math.ceil(waste(cloisonIsolM2, S.isolation.wastePct) / panelM2),
-        cloisonIsolant.priceM2 * panelM2,
-        `${fmt(cloisonIsolM2)} m² de cloisons isolées`,
-        { productId: cloisonIsolant.id },
+        Math.ceil(waste(m2, S.isolation.wastePct) / panelM2),
+        iso.priceM2 * panelM2,
+        `${fmt(m2)} m² de cloisons isolées`,
+        { productId: iso.id },
       ),
     );
   }
@@ -637,7 +646,7 @@ function computeInner(project: Project): CalcResult {
     );
   }
 
-  const comblesM2 = rooms.filter((r) => r.type === "combles").reduce((s, r) => s + r.length * r.width, 0);
+  const comblesM2 = rooms.filter((r) => r.type === "combles" && !hasRampants(r)).reduce((s, r) => s + r.length * r.width, 0);
   if (comblesM2 > 0) {
     const panelM2 = plafondIsolant.panelL * plafondIsolant.panelW;
     items.push(
@@ -653,6 +662,70 @@ function computeInner(project: Project): CalcResult {
         { productId: plafondIsolant.id },
       ),
     );
+  }
+
+  // ----- RAMPANTS (combles aménagés) -----
+  {
+    const betweenBy = new Map<string, number>();
+    const underBy = new Map<string, number>();
+    const flatBy = new Map<string, number>();
+    let slopeTotal = 0;
+    let vaporSlope = 0;
+    let furringLen = 0;
+    let fixings = 0;
+    let railLen = 0;
+    let rafters = 0;
+    let rafterLen = 0;
+    const roomsUsed: string[] = [];
+    const addTo = (m: Map<string, number>, id: string, v: number) => m.set(id, (m.get(id) ?? 0) + v);
+    for (const room of rooms) {
+      const rm = roofModel(room, scaleByFloor.get(room.floorId) ?? roomScale);
+      if (!rm) continue;
+      const sp = specOf(room);
+      roomsUsed.push(room.name);
+      slopeTotal += rm.rampantM2;
+      const th = rampantThermal(sp, isolants);
+      if (sp.isoBetweenId) addTo(betweenBy, sp.isoBetweenId, rm.rampantM2 * (1 - th.woodFraction));
+      if (sp.isoUnderId) addTo(underBy, sp.isoUnderId, rm.rampantM2);
+      if (sp.flatInsulated && rm.flatM2 > 0.05 && sp.isoFlatId) addTo(flatBy, sp.isoFlatId, rm.flatM2);
+      if (sp.vaporBarrier) vaporSlope += rm.rampantM2 + (sp.flatInsulated ? rm.flatM2 : 0);
+      for (const g of rm.regions) {
+        // fourrures F530 horizontales, perpendiculaires aux chevrons : une ligne tous les `furringSpacingCm` le long de la pente
+        const lines = Math.ceil(g.slopeLenM / Math.max(0.2, sp.furringSpacingCm / 100)) + 1;
+        furringLen += lines * g.widthM;
+        // pattes de fixation / appuis : une à chaque croisement fourrure × chevron
+        fixings += lines * g.rafterCount;
+        // rails de départ au pied du rampant (sur le mur de genou) et à la jonction avec le plafond plat / faîtage
+        railLen += g.widthM * 2;
+        rafters += g.rafterCount;
+        rafterLen += g.rafterCount * g.slopeLenM;
+      }
+    }
+    if (slopeTotal > 0.05) {
+      const note = roomsUsed.join(", ");
+      for (const [id, m2] of betweenBy) {
+        const iso = findIsolant(isolants, id);
+        const panelM2 = Math.max(0.1, iso.panelL * iso.panelW);
+        items.push(item("isolation", "Rampants", `${iso.name} — entre chevrons`, `${iso.thickness} mm — R = ${rValue(iso.lambda, iso.thickness).toFixed(2)} (en partie dans les chevrons)`, "panneau", Math.ceil(waste(m2, S.isolation.wastePct) / panelM2), iso.priceM2 * panelM2, `${fmt(m2)} m² entre chevrons (surface des pentes − bois) · ${note}`, { productId: iso.id }));
+      }
+      for (const [id, m2] of underBy) {
+        const iso = findIsolant(isolants, id);
+        const panelM2 = Math.max(0.1, iso.panelL * iso.panelW);
+        items.push(item("isolation", "Rampants", `${iso.name} — sous chevrons (croisé)`, `${iso.thickness} mm — R = ${rValue(iso.lambda, iso.thickness).toFixed(2)}`, "panneau", Math.ceil(waste(m2, S.isolation.wastePct) / panelM2), iso.priceM2 * panelM2, `${fmt(m2)} m² continu, coupe le pont thermique des chevrons`, { productId: iso.id }));
+      }
+      for (const [id, m2] of flatBy) {
+        const iso = findIsolant(isolants, id);
+        const panelM2 = Math.max(0.1, iso.panelL * iso.panelW);
+        items.push(item("isolation", "Rampants", `${iso.name} — plafond plat des combles`, `${iso.thickness} mm — R = ${rValue(iso.lambda, iso.thickness).toFixed(2)}`, "panneau", Math.ceil(waste(m2, S.isolation.wastePct) / panelM2), iso.priceM2 * panelM2, `${fmt(m2)} m²`, { productId: iso.id }));
+      }
+      if (vaporSlope > 0.05) {
+        items.push(item("isolation", "Rampants", "Frein-vapeur sous chevrons", "m²", "m²", Math.ceil(waste(vaporSlope, 15)), S.isolation.prices.pare_vapeur_m2, "Sous la dernière couche d'isolant, côté chaud"));
+        items.push(item("isolation", "Rampants", "Scotch d'étanchéité (recouvrements)", "rouleau 60 m", "rouleau", Math.max(1, Math.ceil(vaporSlope / 25)), S.isolation.prices.scotch_etanche_60m));
+      }
+      items.push(item("placo", "Rampants", `Fourrures F530 (${fourL} m) — perpendiculaires aux chevrons`, `entraxe ${specOfAvg(rooms, "furringSpacingCm")} cm`, "u", Math.ceil(waste(furringLen, 8) / fourL), S.placo.prices.fourrure_3m, `${fmt(furringLen)} ml`));
+      items.push(item("placo", "Rampants", "Pattes de fixation / appuis sur chevrons", "u", "u", Math.ceil(fixings), S.isolation.prices.appui, `une par croisement fourrure × chevron (${rafters} chevrons, ${fmt(rafterLen)} ml de pente)`));
+      items.push(item("placo", "Rampants", `Rails de départ (${railL} m) — pied du rampant et faîtage`, "ml", "u", Math.ceil(waste(railLen, 8) / railL), S.placo.prices.rail70_3m, `${fmt(railLen)} ml`));
+    }
   }
 
   // ----- ELECTRICITE -----
@@ -1181,7 +1254,9 @@ function computeInner(project: Project): CalcResult {
   }
 
   // ----- QUINCAILLERIE -----
-  const interiorDoors = parts.reduce((s, p) => s + p.doorCount, 0) || (rooms.length ? Math.max(0, rooms.length - 1) : 0);
+  // portes intérieures : celles déclarées dans les cloisons du plan (une fois par cloison), sinon une par pièce supplémentaire
+  const declaredDoors = rooms.reduce((s, r) => s + r.openings.filter((o) => o.wall === "cloison" && o.type === "porte").length, 0);
+  const interiorDoors = declaredDoors || (rooms.length ? Math.max(0, rooms.length - 1) : 0);
   if (interiorDoors > 0) {
     items.push(item("quincaillerie", "Portes", "Porte intérieure postformée", `largeur ${S.quincaillerie.porteWidth * 100} cm`, "u", interiorDoors, S.quincaillerie.prices.porte_iso));
     items.push(item("quincaillerie", "Portes", "Huisserie / chambranle", "", "u", interiorDoors, S.quincaillerie.prices.huisserie));
@@ -1479,7 +1554,7 @@ export function roomMaterials(project: Project, roomId: string): RoomMaterialLin
   let grossWalls = 0;
   for (const e of edges) {
     if (e.passage) continue;
-    const m2 = e.lengthM * room.height;
+    const m2 = e.lengthM * e.heightM;
     grossWalls += m2;
     byType.set(e.placoType, (byType.get(e.placoType) ?? 0) + m2);
   }
@@ -1538,12 +1613,14 @@ export function roomMaterials(project: Project, roomId: string): RoomMaterialLin
 
   // ---- ISOLATION murs extérieurs ----
   const extLen = edges.filter((e) => e.exterior && !e.passage).reduce((s, e) => s + e.lengthM, 0);
+  // appuis et F530 : seulement sur les murs en brique (le doublage sans brique a ses propres rails et montants)
+  const extLenBrique = edges.filter((e) => e.exterior && !e.passage && room.wallStruct?.[String(e.index)] !== "ossature").reduce((s, e) => s + e.lengthM, 0);
   if (extLen > 0.05) {
     const extOpen = room.openings
       .filter((o) => o.wall === "exterieur")
       .reduce((s, o) => s + o.width * o.height, 0);
     void extOpen;
-    const extM2 = roomLayerAreas(room, scale, (isolants.find((i) => i.id === S.isolation.isolantMurId) ?? isolants[0]).thickness / 1000).isoM2;
+    const extM2 = roomLayerAreas(room, scale, (isolants.find((i) => i.id === S.isolation.isolantMurId) ?? isolants[0]).thickness / 1000, siblingRooms(project.floors, room)).isoM2;
     const iso = isolants.find((i) => i.id === S.isolation.isolantMurId) ?? isolants[0];
     const panelM2 = Math.max(0.1, iso.panelL * iso.panelW);
     out.push({
@@ -1557,10 +1634,10 @@ export function roomMaterials(project: Project, roomId: string): RoomMaterialLin
       priceBasis: `${fmt(iso.priceM2)} €/m² × ${fmt(panelM2)} m² par panneau`,
       note: `${fmt(extM2)} m² de murs extérieurs`,
     });
-    const nMont = Math.ceil(extLen / S.isolation.appuisHSpacing) + 1;
+    const nMont = Math.ceil(extLenBrique / S.isolation.appuisHSpacing) + 1;
     const nVert = Math.max(2, Math.ceil(room.height / S.isolation.appuisVSpacing) + 1);
-    out.push({ post: "isolation", name: "Appuis d'isolation", qty: nMont * nVert, unit: "u", unitPrice: S.isolation.prices.appui });
-    out.push({ post: "isolation", name: "Pare-vapeur", qty: Math.ceil(waste(roomLayerAreas(room, scale, (isolants.find((i) => i.id === S.isolation.isolantMurId) ?? isolants[0]).thickness / 1000).vaporM2, 15)), unit: "m²", unitPrice: S.isolation.prices.pare_vapeur_m2 });
+    if (extLenBrique > 0.05) out.push({ post: "isolation", name: "Appuis d'isolation", qty: nMont * nVert, unit: "u", unitPrice: S.isolation.prices.appui });
+    out.push({ post: "isolation", name: "Pare-vapeur", qty: Math.ceil(waste(roomLayerAreas(room, scale, (isolants.find((i) => i.id === S.isolation.isolantMurId) ?? isolants[0]).thickness / 1000, siblingRooms(project.floors, room)).vaporM2, 15)), unit: "m²", unitPrice: S.isolation.prices.pare_vapeur_m2 });
   }
 
   // ---- ÉLECTRICITÉ ----
@@ -1776,12 +1853,12 @@ export function roomMaterials(project: Project, roomId: string): RoomMaterialLin
   if (extLen > 0.05) {
     const extOpen2 = room.openings.filter((o) => o.wall === "exterieur").reduce((s, o) => s + o.width * o.height, 0);
     void extOpen2;
-    const extM2b = roomLayerAreas(room, scale, (isolants.find((i) => i.id === S.isolation.isolantMurId) ?? isolants[0]).thickness / 1000).isoM2;
+    const extM2b = roomLayerAreas(room, scale, (isolants.find((i) => i.id === S.isolation.isolantMurId) ?? isolants[0]).thickness / 1000, siblingRooms(project.floors, room)).isoM2;
     const I = S.isolation;
-    const montants = Math.ceil(extLen / I.montantSpacing);
-    const nMont2 = Math.ceil(extLen / I.appuisHSpacing) + 1;
+    const montants = Math.ceil(extLenBrique / I.montantSpacing);
+    const nMont2 = Math.ceil(extLenBrique / I.appuisHSpacing) + 1;
     const nVert2 = Math.max(2, Math.ceil(room.height / I.appuisVSpacing) + 1);
-    const appuis2 = nMont2 * nVert2;
+    const appuis2 = extLenBrique > 0.05 ? nMont2 * nVert2 : 0;
     const railL = I.railLength || 3;
     const frac = (name: string, qty: number, unit: string, price: number, ref: string, note?: string) => {
       if (qty > 0.001) out.push({ post: "isolation", name, qty: Math.round(qty * 100) / 100, unit, unitPrice: price, ref, note });

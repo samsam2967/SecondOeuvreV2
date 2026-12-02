@@ -1,6 +1,8 @@
-import type { Floor, Opening, Partition, PlaqueType, Pt, Room, RoomSurfaces } from "../types";
+import type { Floor, Opening, PlaqueType, Pt, Room, RoomSurfaces } from "../types";
 import { advisedPrises, ELEC_NORMS } from "../data/catalogs";
 import { dist } from "./geometry";
+import { sharedOverlaps, sharedWalls } from "./adjacency";
+import { roofModel } from "./roof";
 
 export function openingArea(o: Opening) {
   return o.width * o.height;
@@ -20,6 +22,8 @@ export interface WallEdgeInfo {
   index: number;
   lengthM: number;
   exterior: boolean;
+  /** Hauteur moyenne de la paroi (m) : hauteur de la pièce, ou plus bas sous une pente de toit. */
+  heightM: number;
   placoType: PlaqueType | "none";
   passage: boolean;
 }
@@ -55,12 +59,15 @@ export function roomEdges(room: Room, scale: number): WallEdgeInfo[] {
     }
   }
 
+  // sous une pente de toit (rampants), un mur est plus bas et un pignon est un trapèze : hauteur moyenne de chaque paroi
+  const roof = roofModel(room, s);
   return raw.map((e) => {
     const override = room.wallTypes?.[String(e.index)];
     const type = (override ?? room.placoType) as PlaqueType | "none";
     return {
       ...e,
       exterior: exteriorSet.has(e.index),
+      heightM: roof ? (roof.edgeHeights[e.index] ?? room.height) : room.height,
       placoType: type,
       // pas de plaque ni d'isolant : paroi sans placo, ouverte, ou mur brut (brique nue)
       passage: type === "none" || !room.placoWalls || room.wallStruct?.[String(e.index)] === "nu",
@@ -70,9 +77,12 @@ export function roomEdges(room: Room, scale: number): WallEdgeInfo[] {
 
 export function roomSurfaces(room: Room): RoomSurfaces {
   const floor = room.areaM2 > 0.05 ? room.areaM2 : room.length * room.width;
-  const ceiling = floor;
+  const roof = roofModel(room);
+  // avec des rampants, « plafond » = tout ce qui se finit au-dessus de la pièce : pentes (surface réelle) + plafond plat
+  const ceiling = roof ? roof.ceilingM2 : floor;
   const perimeter = room.perimeterM > 0.05 ? room.perimeterM : 2 * (room.length + room.width);
-  const wallsGross = perimeter * room.height;
+  const edgesH = roof ? roomEdges(room, roof.scale) : null;
+  const wallsGross = edgesH ? edgesH.reduce((a, e) => a + e.lengthM * e.heightM, 0) : perimeter * room.height;
   // Déduction placo/peinture : les ouvertures en cloison comptent double (2 faces).
   const openings = room.openings.reduce((s, o) => s + openingDeduction(o), 0);
   // Côté pièce uniquement (1 face) : utilisé pour la faïence murale.
@@ -81,7 +91,9 @@ export function roomSurfaces(room: Room): RoomSurfaces {
   const extOpen = room.openings
     .filter((o) => o.wall === "exterieur")
     .reduce((s, o) => s + openingArea(o), 0);
-  const exteriorWalls = Math.max(0, room.exteriorWallLength * room.height - extOpen);
+  const exteriorWalls = edgesH
+    ? Math.max(0, edgesH.filter((e) => e.exterior).reduce((a, e) => a + e.lengthM * e.heightM, 0) - extOpen)
+    : Math.max(0, room.exteriorWallLength * room.height - extOpen);
   return {
     floor,
     ceiling,
@@ -91,26 +103,57 @@ export function roomSurfaces(room: Room): RoomSurfaces {
     wallsNet,
     exteriorWalls,
     perimeter,
-    volume: floor * room.height,
+    volume: roof ? roof.volume : floor * room.height,
+    rampantM2: roof?.rampantM2,
+    flatCeilM2: roof?.flatM2,
+    habitableM2: roof?.habitableM2,
   };
-}
-
-export function partitionArea(p: Partition) {
-  const doors = p.doorCount * p.doorWidth * 2.04;
-  return Math.max(0, p.length * p.height - doors);
 }
 
 export function allRooms(floors: Floor[]) {
   return floors.flatMap((f) => f.rooms);
 }
 
-export function allPartitions(floors: Floor[]) {
-  return floors.flatMap((f) => f.partitions);
+/**
+ * Cloisons du plan : deux pièces qui se touchent = une cloison (comptée une fois), plus les murs « intérieurs »
+ * qui ne touchent aucune pièce dessinée. Un passage ne compte pas.
+ */
+export function cloisonTotals(floors: Floor[]) {
+  let m2 = 0;
+  let lm = 0;
+  for (const f of floors) {
+    const sc = f.planScale || 40;
+    try {
+      for (const w of sharedWalls(f)) {
+        if (w.passage) continue;
+        const ra = f.rooms.find((r) => r.id === w.roomAId);
+        const rb = f.rooms.find((r) => r.id === w.roomBId);
+        const ha = ra ? roomEdges(ra, sc)[w.edgeA]?.heightM : undefined;
+        const hb = rb ? roomEdges(rb, sc)[w.edgeB]?.heightM : undefined;
+        const h = ha != null && hb != null ? (ha + hb) / 2 : (ha ?? hb ?? f.height ?? 2.5);
+        m2 += w.lengthM * h;
+        lm += w.lengthM;
+      }
+      for (const r of f.rooms) {
+        if (!r.placoWalls || !r.points || r.points.length < 3) continue;
+        const ov = sharedOverlaps(f, r);
+        for (const e of roomEdges(r, sc)) {
+          if (e.exterior || e.passage) continue;
+          const free = Math.max(0, e.lengthM - (ov.get(e.index) ?? 0));
+          if (free < 0.1) continue;
+          m2 += free * (e.heightM || r.height || 2.5);
+          lm += free;
+        }
+      }
+    } catch {
+      /* plan incohérent : on ne compte pas plutôt que de planter */
+    }
+  }
+  return { m2, lm };
 }
 
 export function totals(floors: Floor[]) {
   const rooms = allRooms(floors);
-  const parts = allPartitions(floors);
   let floor = 0;
   let walls = 0;
   let exterior = 0;
@@ -124,9 +167,8 @@ export function totals(floors: Floor[]) {
     volume += s.volume;
     ceiling += s.ceiling;
   }
-  const cloison = parts.reduce((s, p) => s + partitionArea(p), 0);
-  const cloisonLm = parts.reduce((s, p) => s + p.length, 0);
-  return { floor, walls, exterior, volume, ceiling, cloison, cloisonLm, rooms: rooms.length, partitions: parts.length };
+  const c = cloisonTotals(floors);
+  return { floor, walls, exterior, volume, ceiling, cloison: c.m2, cloisonLm: c.lm, rooms: rooms.length, partitions: 0 };
 }
 
 /**

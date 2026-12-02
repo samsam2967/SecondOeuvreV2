@@ -7,6 +7,7 @@ import { centroid, pointsForRoom, polyPath, svgCoords } from "../utils/geometry"
 import { floorCollectors, roomOrigin } from "../utils/heating";
 import { uid } from "../utils/id";
 import { Btn, Card, Num, Select } from "./ui";
+import { bgRect } from "../utils/planBackground";
 
 type Drag = { kind: "coll"; id: string } | { kind: "excl"; roomId: string; id: string; du: number; dv: number } | null;
 
@@ -83,7 +84,7 @@ export function HeatPlan() {
             <line x1="0" y1="0" x2="0" y2="8" stroke="#64748b" strokeWidth="2" />
           </pattern>
         </defs>
-        {floor.planImage && <image href={floor.planImage} x={0} y={0} width={floor.planWidth} height={floor.planHeight} opacity={0.35} preserveAspectRatio="none" />}
+        {floor.planImage && <image href={floor.planImage} x={bgRect(floor).x} y={bgRect(floor).y} width={bgRect(floor).w} height={bgRect(floor).h} opacity={0.35} preserveAspectRatio="none" />}
         {rooms.map((r) => {
           const pts = pointsForRoom(r, sc);
           const c = centroid(pts);

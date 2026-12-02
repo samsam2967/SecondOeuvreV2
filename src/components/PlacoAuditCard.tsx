@@ -5,7 +5,7 @@ import { placoAudit } from "../utils/placoAudit";
 
 const m2 = (n: number) => `${fmtD(n, 1)} m²`;
 
-/** Contrôle du placo : pièces, cloisons entre pièces, cloisons saisies à la main, avec ce qui n'est PAS compté. */
+/** Contrôle du placo : pièces, cloisons entre pièces, avec ce qui n'est PAS compté. */
 export function PlacoAuditCard() {
   const { project, calc } = useStore();
   const a = useMemo(() => placoAudit(project), [project]);
@@ -14,7 +14,8 @@ export function PlacoAuditCard() {
     ...a.rooms.filter((r) => r.wallsOff).map((r) => `${r.name} : murs sans placo (non comptés).`),
     ...a.rooms.filter((r) => r.ceilingOff && !r.wallsOff).map((r) => `${r.name} : plafond sans placo (non compté).`),
     ...a.walls.filter((w) => !w.passage && (!w.facesA || !w.facesB)).map((w) => `Cloison ${w.a} ⟷ ${w.b} : face ${!w.facesA ? w.a : w.b} non comptée (placo décoché ou paroi sans placo).`),
-    ...a.parts.filter((p) => p.coveredByRooms).map((p) => `Cloison « ${p.name} » saisie à la main : ses plaques sont déjà comptées par les pièces (pas de double compte).`),
+    ...(a.legacyParts > 0 ? [`${a.legacyParts} cloison(s) saisie(s) à la main dans une ancienne version ne sont plus comptées : dessine les pièces collées l'une à l'autre, la cloison est détectée automatiquement.`] : []),
+    ...(a.freeCloisonM2 > 0.05 ? [`${fmtD(a.freeCloisonM2, 1)} m² de murs « cloison » ne touchent aucune pièce dessinée : comptés comme cloison complète (2e face de plaques ajoutée).`] : []),
   ];
   return (
     <details className="group rounded-2xl border border-rule bg-white/70">
@@ -76,21 +77,6 @@ export function PlacoAuditCard() {
             </div>
           ))}
         </div>
-
-        {a.parts.length > 0 && (
-          <div>
-            <div className="mb-1 font-semibold uppercase tracking-wide text-stone-500">Cloisons saisies à la main</div>
-            {a.parts.map((p) => (
-              <div key={p.id} className="flex flex-wrap items-center gap-2 border-t border-rule/60 py-1">
-                <span className="font-semibold">{p.name}</span>
-                <span className="text-stone-500">{m2(p.m2)} (2 faces)</span>
-                <span className={`ml-auto rounded px-1.5 py-0.5 font-semibold ${p.coveredByRooms ? "bg-amber-100 text-amber-900" : "bg-emerald-100 text-emerald-900"}`}>
-                  {p.coveredByRooms ? "déjà comptée par les pièces" : "plaques comptées ✓"}
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
 
         {warnings.length > 0 && (
           <div className="rounded-lg bg-amber-50 p-3 text-amber-900">

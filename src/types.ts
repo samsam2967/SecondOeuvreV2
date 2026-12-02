@@ -198,6 +198,24 @@ export interface Room {
   openings: Opening[];
   placoWalls: boolean;
   placoCeiling: boolean;
+  /**
+   * Rampants (combles aménagés) : numéro de paroi → pied-droit et inclinaison de la pente qui descend sur ce mur.
+   * La hauteur `height` de la pièce devient la hauteur sous plafond plat / sous faîtage.
+   */
+  rampants?: Record<string, { kneeCm: number; angleDeg: number }>;
+  /** Composition des rampants (chevrons, isolants, ossature) — valeurs par défaut si absent. */
+  rampantSpec?: Partial<{
+    rafterHeightMm: number;
+    rafterWidthMm: number;
+    rafterSpacingCm: number;
+    isoBetweenId: string;
+    isoUnderId: string;
+    vaporBarrier: boolean;
+    furringSpacingCm: number;
+    doublePlaco: boolean;
+    flatInsulated: boolean;
+    isoFlatId: string;
+  }>;
   /** Matériaux ajoutés à la main pour cette pièce — absent = aucun. */
   extras?: RoomExtra[];
   /** Quantités corrigées à la main, par clé de ligne du récapitulatif (absent = calcul automatique). */
@@ -232,6 +250,8 @@ export interface Room {
   extAuto?: boolean;
   /** Cloisons non isolées : numéros de parois mises à false (absent = isolée avec l'isolant de cloison). */
   wallInsul?: Record<string, boolean>;
+  /** Isolant précis d'une cloison (numéro de paroi → id du catalogue d'isolants). Absent = isolant de cloison des réglages. */
+  wallInsulId?: Record<string, string>;
   /** Murs extérieurs sans brique : isolant et plaques sur ossature (numéro de paroi → "ossature"). Absent = brique + isolant + placo. */
   wallStruct?: Record<string, "ossature" | "nu">;
   wallTypes: Record<string, PlaqueType | "none">;
@@ -279,6 +299,10 @@ export interface Floor {
   level: number;
   height: number;
   planImage: string;
+  /** Réglage du fond de plan : échelle (1 = taille de l'image) et décalage en pixels du plan. Les pièces ne bougent pas. */
+  planImageScale?: number;
+  planImageX?: number;
+  planImageY?: number;
   planScale: number;
   planWidth: number;
   planHeight: number;
@@ -733,6 +757,10 @@ export interface RoomSurfaces {
   exteriorWalls: number;
   perimeter: number;
   volume: number;
+  /** Rampants : surface réelle des pentes, plafond plat restant et surface habitable (≥ 1,80 m). */
+  rampantM2?: number;
+  flatCeilM2?: number;
+  habitableM2?: number;
 }
 
 export type PageId =
@@ -767,6 +795,8 @@ export interface TileLayoutData {
   /** Contour de la pièce redessiné, en mètres (même repère que le plan : px ÷ échelle). */
   points: Pt[];
   tileId: string;
+  /** Pose prolongée depuis la pièce voisine (porte ou passage entre les deux) : même grille de carreaux, mêmes réglages. */
+  linkedTo?: string;
   pattern: "droit" | "demi" | "tiers" | "diag" | "quinconce" | "chevron" | "batons";
   /** Quinconce : décalage d'une rangée sur la précédente, en % de la longueur du carreau. */
   shiftPct?: number;
