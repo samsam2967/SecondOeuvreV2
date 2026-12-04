@@ -14,6 +14,7 @@ import { wallGeometry } from "./wallLayers";
 import { hasRampants, roofLines, roofModel } from "./roof";
 import { resolveLayout } from "./tileZone";
 import { analyzeVmc } from "./vmcPlan";
+import { analyzePlumb, PLUMB as PLUMB_SPEC } from "./plumbing";
 
 export interface LegendItem {
   color: string;
@@ -1263,6 +1264,70 @@ export function buildScene(projectIn: Project, opts: Scene3DOptions, tex: TexCtx
     addLegend("#2563eb", "Arrivées d'eau froide");
     addLegend("#dc2626", "Arrivées d'eau chaude");
     notes.push("Les appareils sanitaires viennent des matériaux prévus dans chaque pièce. Place-les et ajuste leur taille dans « Éléments de mur » ci-dessous.");
+    // Réseau du plan de plomberie : nourrices, ballon, chute, tubes d'eau et d'évacuation
+    if (project.floors.some((f) => (f.plumbDevices ?? []).length > 0)) {
+      const pan = analyzePlumb(project);
+      const PC = { ef: "#2563eb", ecs: "#dc2626", eu: "#78716c" } as const;
+      const LV = { ef: 0.08, ecs: 0.13, eu: 0.03 } as const;
+      const show = (f: Floor) => opts.floorId === "all" || f.id === opts.floorId;
+      const devAt = new Map<string, { x: number; y: number; z: number; rise: number; drop: number }>();
+      for (const floor of floors) {
+        const sc = floor.planScale || 40;
+        const fo = offOf(floor);
+        const z0 = elev.get(floor.id) ?? 0;
+        for (const d of floor.plumbDevices ?? []) {
+          const sp = PLUMB_SPEC[d.kind];
+          devAt.set(d.id, { x: d.x, y: d.y, z: z0, rise: sp.rise, drop: sp.drop });
+          if (!show(floor) || sp.group !== "infra" || d.kind === "jonction" || d.kind === "chute") continue;
+          const w = d.w ?? sp.w;
+          const dd = d.d ?? sp.d;
+          const h = d.kind === "ballon" ? 1.7 : d.kind === "pac" ? 1 : d.kind === "egout" ? 0.05 : 0.3;
+          const zc = d.kind === "nourrice_ef" || d.kind === "nourrice_ecs" ? 1.0 : 0;
+          const m = box(Math.max(w, 0.12), h, Math.max(dd, 0.12), sp.color);
+          m.position.set(d.x / sc + fo.x, z0 + zc + h / 2, d.y / sc + fo.y);
+          m.rotation.y = -((d.rot ?? 0) * Math.PI) / 180;
+          root.add(m);
+        }
+      }
+      for (const st of pan.stacks) {
+        const refs = st.ids.map((id) => floors.find((f) => (f.plumbDevices ?? []).some((d) => d.id === id))).filter((f): f is Floor => !!f);
+        const first = (refs[0]?.plumbDevices ?? []).find((d) => st.ids.includes(d.id));
+        if (!refs.length || !first || !refs.some(show)) continue;
+        const sc = refs[0].planScale || 40;
+        const fo = offOf(refs[0]);
+        const zBot = Math.min(...refs.map((f) => elev.get(f.id) ?? 0)) - (S.sanitaire.chuteBelowM ?? 0.5);
+        const zTop = Math.max(...refs.map((f) => (elev.get(f.id) ?? 0) + f.height)) + (S.sanitaire.roofRiseM ?? 1.5);
+        const cyl = new THREE.Mesh(track(new THREE.CylinderGeometry(0.055, 0.055, zTop - zBot, 14)), lam("#78716c"));
+        cyl.position.set(first.x / sc + fo.x, (zBot + zTop) / 2, first.y / sc + fo.y);
+        root.add(cyl);
+      }
+      for (const run of project.plumbPlan?.runs ?? []) {
+        const info = pan.runs[run.id];
+        if (!info) continue;
+        const lv = LV[run.net];
+        const vecs: { v: THREE.Vector3; f: Floor }[] = [];
+        for (const p of info.path) {
+          const f = project.floors.find((x) => x.id === p.floorId);
+          if (!f) continue;
+          vecs.push({ v: new THREE.Vector3(p.x / (f.planScale || 40) + offOf(f).x, (elev.get(f.id) ?? 0) + lv, p.y / (f.planScale || 40) + offOf(f).y), f });
+        }
+        const a = devAt.get(run.fromId);
+        const b = devAt.get(run.toId);
+        if (vecs.length && a && b) {
+          const rA = run.net === "eu" ? a.drop : a.rise;
+          const rB = run.net === "eu" ? b.drop : b.rise;
+          const first = vecs[0];
+          const last = vecs[vecs.length - 1];
+          vecs.unshift({ v: new THREE.Vector3(first.v.x, first.v.y + (run.net === "eu" ? rA : Math.min(rA, 1.4)), first.v.z), f: first.f });
+          vecs.push({ v: new THREE.Vector3(last.v.x, last.v.y + (run.net === "eu" ? rB : Math.min(rB, 1.4)), last.v.z), f: last.f });
+        }
+        const pts = vecs.filter((q) => show(q.f)).map((q) => q.v);
+        const m = tube(pts, Math.max(0.006, run.diameter / 2000), PC[run.net]);
+        if (m) root.add(m);
+      }
+      addLegend("#78716c", "Évacuations et chute du plan de plomberie");
+      addLegend("#0f766e", "Ballon, nourrices, arrivée d'eau");
+    }
   }
 
   // ───────────── Électricité : appareillage posé sur le plan, points lumineux, câbles ─────────────

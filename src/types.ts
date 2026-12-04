@@ -315,6 +315,8 @@ export interface Floor {
   elecDevices?: ElecDevice[];
   /** Éléments VMC posés sur le plan de cet étage (outil « Plan des gaines VMC »). */
   vmcDevices?: VmcDevice[];
+  /** Appareils sanitaires, nourrices, chute… posés sur le plan de cet étage (outil « Plan de plomberie »). */
+  plumbDevices?: PlumbDevice[];
   /** Escaliers qui partent de cet étage (outil « Plans & pièces »). */
   stairs?: Stair[];
   /** Collecteurs du plancher chauffant (absent = placement automatique). */
@@ -576,6 +578,18 @@ export interface SanitaireSettings {
   wastePct: number;
   marginPct: number;
   tubePerPointM: number;
+  /** Chiffrer appareils, tuyaux et raccords d'après le plan de plomberie (sinon estimation par type de pièce). */
+  useMeasured?: boolean;
+  /** Tubes d'alimentation : PER (défaut) ou multicouche. */
+  supplyMaterial?: "per" | "multicouche";
+  /** Passer les tubes d'alimentation sous fourreau (gaine annelée), obligatoire en dalle / chape. */
+  fourreau?: boolean;
+  /** Calorifuger aussi l'eau froide (l'eau chaude l'est toujours). */
+  insulateEf?: boolean;
+  /** Hauteur de la remontée de ventilation primaire au-dessus du dernier plancher (m). */
+  roofRiseM?: number;
+  /** Profondeur de la chute sous le plancher bas jusqu'au collecteur enterré (m). */
+  chuteBelowM?: number;
 }
 
 export interface VmcSettings {
@@ -717,6 +731,8 @@ export interface Project {
   tileLayouts?: Record<string, TileLayoutData>;
   /** Gaines VMC tracées sur le plan. */
   vmcPlan?: VmcPlan;
+  /** Tuyaux d'eau et d'évacuation tracés sur le plan de plomberie. */
+  plumbPlan?: PlumbPlan;
   /** Matériaux ajoutés à la main pour le chantier, hors de toute pièce (quantités saisies telles quelles). */
   commonExtras?: RoomExtra[];
   expenses: Expense[];
@@ -788,6 +804,7 @@ export type PageId =
   | "notes"
   | "calepinage"
   | "vmcplan"
+  | "planplomb"
   | "signature"
   | "sync";
 
@@ -851,4 +868,83 @@ export interface VmcLimits {
 export interface VmcPlan {
   runs: VmcRun[];
   limits: VmcLimits;
+}
+
+// ───────────── Plan de plomberie ─────────────
+
+export type PlumbKind =
+  | "arrivee"
+  | "ballon"
+  | "pac"
+  | "nourrice_ef"
+  | "nourrice_ecs"
+  | "chute"
+  | "egout"
+  | "jonction"
+  | "wc"
+  | "lavabo"
+  | "double_vasque"
+  | "lave_mains"
+  | "bidet"
+  | "douche"
+  | "double_douche"
+  | "baignoire"
+  | "evier"
+  | "lave_vaisselle"
+  | "lave_linge"
+  | "robinet_ext"
+  | "seche_serviettes"
+  | "miroir";
+
+export interface PlumbDevice {
+  id: string;
+  kind: PlumbKind;
+  /** Centre de l'élément, en pixels du plan. */
+  x: number;
+  y: number;
+  /** Rotation en degrés (0, 90, 180, 270). */
+  rot?: number;
+  label?: string;
+  /** Largeur et profondeur à la main (m) — absent = taille du catalogue. */
+  w?: number;
+  d?: number;
+}
+
+export type PlumbNet = "ef" | "ecs" | "eu";
+
+export interface PlumbRun {
+  id: string;
+  net: PlumbNet;
+  /** Sens de l'eau : pour l'évacuation, de l'appareil vers la chute ; pour l'alimentation, de la source vers l'appareil. */
+  fromId: string;
+  toId: string;
+  /** Points de passage intermédiaires (les extrémités sont les appareils). Peuvent changer d'étage (colonne montante). */
+  points: { floorId: string; x: number; y: number }[];
+  /** Diamètre extérieur (mm). */
+  diameter: number;
+  material: "per" | "multicouche" | "pvc";
+  /** Ajoute un coude à angle droit entre deux points non alignés. */
+  ortho: boolean;
+  /** Tracé modifié à la main : le tracé automatique ne le remplace pas à l'optimisation partielle. */
+  manual?: boolean;
+}
+
+export interface PlumbLimits {
+  /** Vitesse d'eau maxi dans les tubes d'alimentation (m/s). */
+  vMax: number;
+  /** Volume d'eau chaude entre le ballon et le point de puisage au-delà duquel on prévient (L). */
+  ecsVolumeL: number;
+  /** Pente des évacuations (cm par mètre). */
+  slopeCmPerM: number;
+  /** Hauteur disponible pour la pente dans la dalle / le plancher (cm). */
+  dropAvailCm: number;
+  /** Longueur maxi d'une évacuation, par diamètre (m), du premier appareil à la chute. */
+  maxEu: Record<32 | 40 | 50 | 100, number>;
+  /** Pénalité (m équivalents) pour la traversée d'une paroi, utilisée à l'optimisation. */
+  wallPenaltyM: number;
+}
+
+export interface PlumbPlan {
+  runs: PlumbRun[];
+  limits: PlumbLimits;
 }

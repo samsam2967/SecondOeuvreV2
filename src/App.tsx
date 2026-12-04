@@ -4,6 +4,7 @@ import {
   BrickWall,
   ClipboardList,
   Droplets,
+  Pipette,
   Flame,
   Hammer,
   House,
@@ -52,6 +53,7 @@ import { VmcGuide } from "./components/VmcGuide";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Calepinage } from "./components/Calepinage";
 import { VmcPlan } from "./components/VmcPlan";
+import { PlumbingPlan } from "./components/PlumbingPlan";
 import { InvoiceStamp } from "./components/InvoiceStamp";
 import { cn } from "./utils/cn";
 import { createEmptyProject } from "./data/defaults";
@@ -75,6 +77,7 @@ const NAV: { id: PageId; label: string; icon: typeof House; group: string }[] = 
   { id: "electricite", label: "Électricité", icon: Plug, group: "Postes" },
   { id: "planelec", label: "Plan électrique", icon: Cable, group: "Postes" },
   { id: "sanitaire", label: "Sanitaire", icon: Droplets, group: "Postes" },
+  { id: "planplomb", label: "Plan de plomberie", icon: Pipette, group: "Postes" },
   { id: "calepinage", label: "Calepinage du sol", icon: Grid3x3, group: "Postes" },
   { id: "vmcplan", label: "Plan des gaines VMC", icon: Fan, group: "Postes" },
   { id: "vmc", label: "VMC", icon: Wind, group: "Postes" },
@@ -397,6 +400,8 @@ function Page() {
       return <Calepinage />;
     case "vmcplan":
       return <VmcPlan />;
+    case "planplomb":
+      return <PlumbingPlan />;
     case "signature":
       return <InvoiceStamp />;
     case "guidevmc":

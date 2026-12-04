@@ -200,7 +200,7 @@ export function Materiaux() {
               <h2 className="font-display mb-3 text-lg font-bold">Diamètres plomberie</h2>
               <div className="grid gap-3 sm:grid-cols-3">
                 <Field label="Ø PER"><Num value={S.sanitaire.perDiameter} onChange={(n) => patchSettings("sanitaire", { ...S.sanitaire, perDiameter: n })} suffix="mm" step={1} /></Field>
-                <Field label="Tube par point d'eau"><Num value={S.sanitaire.tubePerPointM} onChange={(n) => patchSettings("sanitaire", { ...S.sanitaire, tubePerPointM: n })} suffix="m" /></Field>
+                <Field label="Tube par point d'eau (estimation, utilisée sans plan de plomberie)"><Num value={S.sanitaire.tubePerPointM} onChange={(n) => patchSettings("sanitaire", { ...S.sanitaire, tubePerPointM: n })} suffix="m" /></Field>
               </div>
             </Card>
           )}

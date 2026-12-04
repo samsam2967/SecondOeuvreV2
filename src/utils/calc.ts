@@ -10,6 +10,7 @@ import {
 import type { Floor, LineItem, MatTarget, PostId, Project, Room } from "../types";
 import { elecPlanTotals } from "./elecPlan";
 import { vmcPlanTotals } from "./vmcPlan";
+import { plumbLines, type PlumbLine } from "./plumbing";
 import { newSink, takeRef, trackPrices, type PriceSink } from "./priceTrack";
 import { resolveExtra } from "./extras";
 import { uid } from "./id";
@@ -96,6 +97,15 @@ function defaultPaint(S: Project["settings"], usage: "mur" | "plafond"): Resolve
 }
 
 /** Carrelage effectif d'une pièce : produit du catalogue, sinon ancien réglage pièce, sinon produit par défaut. */
+const plumbCache = new WeakMap<object, PlumbLine[] | null>();
+/** Matériel de plomberie d'après le plan (null = pas de plan posé ou option coupée). */
+export function measuredPlumbLines(project: Project): PlumbLine[] | null {
+  if (project.settings.sanitaire.useMeasured === false) return null;
+  if (!project.floors.some((f) => (f.plumbDevices ?? []).length)) return null;
+  if (!plumbCache.has(project)) plumbCache.set(project, plumbLines(project));
+  return plumbCache.get(project) ?? null;
+}
+
 export function resolveTile(S: Project["settings"], room: Room, kind: "sol" | "mur"): ResolvedTile {
   const catalog = S.carrelage.tiles ?? [];
   const id = kind === "sol" ? room.tileSolId : room.tileMurId;
@@ -1002,6 +1012,10 @@ function computeInner(project: Project): CalcResult {
   const waterPoints =
     nSdb * 3 + wcOnly * 1 + nCuisine * 2 + nBuand * 2 + rooms.filter((r) => r.type === "sde").length;
 
+  const plumbM = measuredPlumbLines(project);
+  if (plumbM) {
+    for (const l of plumbM) items.push(item("sanitaire", l.category, l.name, l.note ?? "", l.unit, l.qty, S.sanitaire.prices[l.key] ?? 0, "d'après le plan de plomberie"));
+  } else {
   if (nCuisine) {
     items.push(item("sanitaire", "Cuisine", "Évier inox / céramique", "", "u", nCuisine, S.sanitaire.prices.evier));
     items.push(item("sanitaire", "Cuisine", "Mitigeur évier", "", "u", nCuisine, S.sanitaire.prices.mitigeur_evier));
@@ -1038,6 +1052,7 @@ function computeInner(project: Project): CalcResult {
     items.push(item("sanitaire", "Évacuation", "PVC Ø40", "éviers / douches", "m", Math.ceil(nSdb * 4 + nCuisine * 4), S.sanitaire.prices.pvc_40));
     items.push(item("sanitaire", "Évacuation", "PVC Ø50", "collecteurs", "m", Math.ceil(nSdb * 3 + nCuisine * 2 + 6), S.sanitaire.prices.pvc_50));
     items.push(item("sanitaire", "Évacuation", "PVC Ø100", "chutes WC", "m", Math.ceil(wcOnly * 4 + nSdb * 2 + 6), S.sanitaire.prices.pvc_100));
+  }
   }
 
   // ----- VMC -----
@@ -1931,6 +1946,13 @@ export function roomMaterials(project: Project, roomId: string): RoomMaterialLin
     const san = (name: string, qty: number, unit: string, price: number, note?: string) => {
       if (qty > 0.001) out.push({ post: "sanitaire", name, qty: Math.round(qty * 100) / 100, unit, unitPrice: price, ref: name, note });
     };
+    const plumbM = measuredPlumbLines(project);
+    if (plumbM) {
+      for (const l of plumbM) {
+        const q = l.byRoom[room.id];
+        if (q) san(l.name, l.unit === "u" ? q : q, l.unit, SP[l.key] ?? 0, "d'après le plan de plomberie");
+      }
+    } else {
     const isSdb = room.type === "sdb" || room.type === "sde";
     if (room.type === "cuisine") {
       san("Évier inox / céramique", 1, "u", SP.evier);
@@ -1972,6 +1994,7 @@ export function roomMaterials(project: Project, roomId: string): RoomMaterialLin
       san("PVC Ø40", pvc40, "m", SP.pvc_40, "éviers / douches");
       san("PVC Ø50", pvc50, "m", SP.pvc_50, "collecteurs");
       san("PVC Ø100", pvc100, "m", SP.pvc_100, "chutes WC");
+    }
     }
   }
 

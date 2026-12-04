@@ -1,12 +1,13 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createDemoProject, createEmptyProject, DEFAULT_SETTINGS } from "./data/defaults";
 import { ISOLANTS } from "./data/catalogs";
-import type { TileLayoutData, VmcPlan, ElecRun, MatTarget, RoomExtra, Expense, Floor, PageId, Partition, Project, Room, Settings, Task } from "./types";
+import type { TileLayoutData, VmcPlan, PlumbPlan, ElecRun, MatTarget, RoomExtra, Expense, Floor, PageId, Partition, Project, Room, Settings, Task } from "./types";
 import { compute, type CalcResult } from "./utils/calc";
 import { rectPoints, syncFromPoints } from "./utils/geometry";
 import { uid } from "./utils/id";
 import { emptyElec } from "./utils/rooms";
 import { emptyVmcPlan } from "./utils/vmcPlan";
+import { emptyPlumbPlan } from "./utils/plumbing";
 import {
   fetchProject,
   getSession,
@@ -62,6 +63,7 @@ interface Store {
   setCommonExtras: (fn: RoomExtra[] | ((r: RoomExtra[]) => RoomExtra[])) => void;
   setTileLayout: (roomId: string, d: TileLayoutData | null) => void;
   setVmcPlan: (fn: VmcPlan | ((p: VmcPlan) => VmcPlan)) => void;
+  setPlumbPlan: (fn: PlumbPlan | ((p: PlumbPlan) => PlumbPlan)) => void;
   addRoom: (floorId: string, room: Room) => void;
   updateRoom: (floorId: string, roomId: string, patch: Partial<Room>) => void;
   removeRoom: (floorId: string, roomId: string) => void;
@@ -479,6 +481,8 @@ export function StoreProvider({
       }),
     setVmcPlan: (fn) =>
       mutate((p) => ({ ...p, vmcPlan: typeof fn === "function" ? fn(p.vmcPlan ?? emptyVmcPlan()) : fn })),
+    setPlumbPlan: (fn) =>
+      mutate((p) => ({ ...p, plumbPlan: typeof fn === "function" ? fn(p.plumbPlan ?? emptyPlumbPlan()) : fn })),
     setElecRuns: (runs) =>
       mutate((p) => ({ ...p, elecRuns: typeof runs === "function" ? runs(p.elecRuns ?? []) : runs })),
     addRoom: (floorId, room) =>
