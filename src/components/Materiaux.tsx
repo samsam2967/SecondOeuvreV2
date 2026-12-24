@@ -8,6 +8,7 @@ import { rValue } from "../data/catalogs";
 import { fmtD, fmtE } from "../utils/format";
 import { uid } from "../utils/id";
 import { fileToPhoto } from "../utils/image";
+import { CatalogTabs } from "./CatalogTabs";
 import { Btn, Card, Field, H, Input, Num, TableWrap, Td, Th, Toggle } from "./ui";
 import { useEffect, useState } from "react";
 
@@ -57,6 +58,7 @@ export function Materiaux() {
 
   return (
     <div>
+      <CatalogTabs current="materiaux" />
       <H
         kicker="Catalogue"
         title="Matériaux — produits, tailles & prix"

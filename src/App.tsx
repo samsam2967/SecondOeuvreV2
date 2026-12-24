@@ -7,6 +7,7 @@ import {
   Pipette,
   Flame,
   Hammer,
+  Wrench,
   House,
   Layers,
   LayoutDashboard,
@@ -42,6 +43,7 @@ import { Conductor } from "./components/Conductor";
 import { Tutorials } from "./components/Tutorials";
 import { Normes } from "./components/Normes";
 import { Materiaux } from "./components/Materiaux";
+import { Outils } from "./components/Outils";
 import { Notes } from "./components/Notes";
 import { Sync } from "./components/Sync";
 import { AuthLayout, DbSetupScreen, LoginScreen } from "./components/Auth";
@@ -94,6 +96,7 @@ const NAV: { id: PageId; label: string; icon: typeof House; group: string }[] = 
   { id: "guidevmc", label: "Guide VMC", icon: GraduationCap, group: "Pilotage" },
   { id: "normes", label: "Normes", icon: Scale, group: "Pilotage" },
   { id: "materiaux", label: "Matériaux", icon: Boxes, group: "Pilotage" },
+  { id: "outils", label: "Outils", icon: Wrench, group: "Pilotage" },
   { id: "notes", label: "Notes & liste", icon: StickyNote, group: "Pilotage" },
   { id: "signature", label: "Annoter une facture", icon: PenLine, group: "Pilotage" },
   { id: "sync", label: "Compte & sauvegarde", icon: Cloud, group: "Pilotage" },
@@ -418,6 +421,8 @@ function Page() {
       return <Normes />;
     case "materiaux":
       return <Materiaux />;
+    case "outils":
+      return <Outils />;
     case "notes":
       return <Notes />;
     case "sync":

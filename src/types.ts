@@ -1,3 +1,4 @@
+import type { ToolsSettings } from "./data/tools";
 export type RoomType =
   | "salon"
   | "sejour"
@@ -692,6 +693,8 @@ export interface Settings {
   customMaterials: CustomMaterial[];
   /** Liste de choses à faire / acheter de la page Notes. */
   todoList: { id: string; text: string; done: boolean }[];
+  /** Page Outils : prix, mode (acheter, louer…), quantité et outils ajoutés. Les liens sont dans productLinks (clé `tool:…`). */
+  tools?: ToolsSettings;
 }
 
 export interface Expense {
@@ -801,6 +804,7 @@ export type PageId =
   | "tutoriels"
   | "normes"
   | "materiaux"
+  | "outils"
   | "notes"
   | "calepinage"
   | "vmcplan"
