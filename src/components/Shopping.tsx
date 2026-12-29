@@ -9,8 +9,12 @@ import { exportShoppingPdf } from "../utils/pdf";
 import { Btn, Card, H, Stat, TableWrap, Td, Th } from "./ui";
 import { useMemo, useState } from "react";
 
+import { Invoices } from "./Invoices";
+import { deleteInvoiceFile, getSupabaseConfig } from "../utils/supabase";
+
 export function Shopping() {
   const { project, calc, setSettings, addExpense, removeExpense } = useStore();
+  const [shop, setShop] = useState("");
   const [post, setPost] = useState<PostId | "all">("all");
   const [view, setView] = useState<"todo" | "done" | "all">("todo");
   const bought = project.settings.shoppingBought ?? {};
@@ -27,10 +31,14 @@ export function Shopping() {
   const isSelected = (i: LineItem) => selection[lineKey(i)] !== false;
   const selected = items.filter(isSelected);
   const qtyNowOf = (i: LineItem) => Math.min(remainOf(i), nowQ[lineKey(i)] ?? remainOf(i));
+  const paidOf = (i: LineItem) => project.settings.shoppingPaid?.[lineKey(i)] ?? i.unitPrice;
+  const spentOf = (i: LineItem) => project.settings.shoppingSpent?.[lineKey(i)] ?? boughtOf(i) * i.unitPrice;
+  const setPaid = (i: LineItem, v: number) =>
+    setSettings((st) => ({ ...st, shoppingPaid: { ...st.shoppingPaid, [lineKey(i)]: Math.max(0, v) } }));
   const totalAll = allItems.reduce((s, i) => s + lineTotal(i), 0);
-  const totalBought = allItems.reduce((s, i) => s + boughtOf(i) * i.unitPrice, 0);
+  const totalBought = allItems.reduce((s, i) => s + spentOf(i), 0);
   const totalRemain = allItems.reduce((s, i) => s + remainOf(i) * i.unitPrice, 0);
-  const totalSel = selected.reduce((s, i) => s + qtyNowOf(i) * i.unitPrice, 0);
+  const totalSel = selected.reduce((s, i) => s + qtyNowOf(i) * paidOf(i), 0);
   const setNow = (i: LineItem, q: number) =>
     setSettings({ ...project.settings, shoppingNow: { ...nowQ, [lineKey(i)]: Math.max(0, Math.min(remainOf(i), q)) } });
   const validatePurchase = () => {
@@ -40,25 +48,28 @@ export function Shopping() {
     const date = new Date().toISOString().slice(0, 10);
     const nextBought = { ...bought };
     const nextNow = { ...nowQ };
+    const nextSpent = { ...project.settings.shoppingSpent };
     lines.forEach(({ i, qty }) => {
       nextBought[lineKey(i)] = Math.round((boughtOf(i) + qty) * 100) / 100;
       delete nextNow[lineKey(i)];
+      nextSpent[lineKey(i)] = spentOf(i) + qty * paidOf(i);
     });
     // une dépense « payée » par poste, pour que le budget se mette à jour
     const byPost = new Map<string, number>();
-    lines.forEach(({ i, qty }) => byPost.set(i.post, (byPost.get(i.post) ?? 0) + qty * i.unitPrice));
+    lines.forEach(({ i, qty }) => byPost.set(i.post, (byPost.get(i.post) ?? 0) + qty * paidOf(i)));
     const expenseIds: string[] = [];
     byPost.forEach((amount, p) => {
       const eid = uid();
       expenseIds.push(eid);
-      addExpense({ id: eid, date, post: p as PostId, label: `Courses du ${new Date(date).toLocaleDateString("fr-FR")} — ${POSTS.find((x) => x.id === p)?.short ?? p}`, amount: Math.round(amount * 100) / 100, status: "paye", vendor: "Liste de courses", notes: `achat:${id}` });
+      addExpense({ id: eid, date, post: p as PostId, label: `Courses du ${new Date(date).toLocaleDateString("fr-FR")} — ${POSTS.find((x) => x.id === p)?.short ?? p}`, amount: Math.round(amount * 100) / 100, status: "paye", vendor: shop.trim() || "Liste de courses", notes: `achat:${id}` });
     });
-    const amount = lines.reduce((s, x) => s + x.qty * x.i.unitPrice, 0);
+    const amount = lines.reduce((s, x) => s + x.qty * paidOf(x.i), 0);
     setSettings((st) => ({
       ...st,
       shoppingBought: nextBought,
       shoppingNow: nextNow,
-      shoppingBatches: [{ id, date, lines: lines.map((x) => ({ key: lineKey(x.i), qty: x.qty })), amount, expenseIds }, ...(st.shoppingBatches ?? [])].slice(0, 40),
+      shoppingSpent: nextSpent,
+      shoppingBatches: [{ id, date, lines: lines.map((x) => ({ key: lineKey(x.i), qty: x.qty, price: paidOf(x.i) })), amount, expenseIds }, ...(st.shoppingBatches ?? [])].slice(0, 40),
     }));
   };
   const cancelBatch = (bid: string) => {
@@ -66,8 +77,14 @@ export function Shopping() {
     if (!b) return;
     const nb = { ...bought };
     b.lines.forEach((l) => (nb[l.key] = Math.max(0, Math.round(((nb[l.key] ?? 0) - l.qty) * 100) / 100)));
+    const spent = { ...project.settings.shoppingSpent };
+    b.lines.forEach((l) => { if (spent[l.key] != null) spent[l.key] = Math.max(0, spent[l.key] - l.qty * (l.price ?? 0)); if (!nb[l.key]) delete spent[l.key]; });
+    const files = project.expenses.filter((e) => b.expenseIds.includes(e.id)).flatMap((e) => e.invoices ?? []);
+    if (files.length && !window.confirm(`Annuler cet achat supprimera aussi ${files.length} justificatif(s). Continuer ?`)) return;
+    const cfg = getSupabaseConfig();
+    if (cfg) files.forEach((x) => void deleteInvoiceFile(cfg, x.path).catch(() => {}));
     b.expenseIds.forEach((e) => removeExpense(e));
-    setSettings((st) => ({ ...st, shoppingBought: nb, shoppingBatches: (st.shoppingBatches ?? []).filter((x) => x.id !== bid) }));
+    setSettings((st) => ({ ...st, shoppingBought: nb, shoppingSpent: spent, shoppingBatches: (st.shoppingBatches ?? []).filter((x) => x.id !== bid) }));
   };
 
   const setSel = (key: string, value: boolean) =>
@@ -143,6 +160,7 @@ export function Shopping() {
         {([["todo", "À acheter"], ["done", "Déjà acheté"], ["all", "Tout"]] as const).map(([v, l]) => (
           <button key={v} onClick={() => setView(v)} className={`rounded-full px-3 py-1.5 text-sm font-semibold ${view === v ? "bg-forest text-white" : "border border-rule"}`}>{l}</button>
         ))}
+        <input value={shop} onChange={(e) => setShop(e.target.value)} placeholder="Nom du magasin" aria-label="Nom du magasin" className="rounded-lg border border-rule px-3 py-1.5 text-sm" />
         <Btn onClick={validatePurchase}>
           <ShoppingCart size={14} /> Valider l'achat ({selected.filter((i) => qtyNowOf(i) > 0).length} lignes · {fmtE(totalSel)})
         </Btn>
@@ -182,7 +200,7 @@ export function Shopping() {
                 <Th>Acheté</Th>
                 <Th>Reste</Th>
                 <Th>Acheter maintenant</Th>
-                <Th>PU</Th>
+                <Th>Prix payé / unité</Th>
                 <Th>Total</Th>
               </tr>
             </thead>
@@ -199,6 +217,8 @@ export function Shopping() {
                   remain={remainOf(r)}
                   now={qtyNowOf(r)}
                   onNow={(q) => setNow(r, q)}
+                  paid={paidOf(r)}
+                  onPaid={(v) => setPaid(r, v)}
                 />
               ))}
             </tbody>
@@ -215,8 +235,11 @@ export function Shopping() {
           <summary className="cursor-pointer text-sm font-semibold">Historique des achats validés ({(project.settings.shoppingBatches ?? []).length})</summary>
           <ul className="mt-2 space-y-1 text-sm">
             {(project.settings.shoppingBatches ?? []).map((b) => (
-              <li key={b.id} className="flex items-center justify-between gap-2 border-t border-rule/60 pt-1">
-                <span>{new Date(b.date).toLocaleDateString("fr-FR")} · {b.lines.length} lignes · {fmtE(b.amount)}</span>
+              <li key={b.id} className="flex flex-wrap items-center justify-between gap-2 border-t border-rule/60 pt-1">
+                <span>{new Date(b.date).toLocaleDateString("fr-FR")} · {b.lines.length} lignes · {fmtE(b.amount)} · {project.expenses.find((e) => b.expenseIds.includes(e.id))?.vendor}</span>
+                {project.expenses.filter((e) => e.id === b.expenseIds[0]).map((e) => (
+                  <span key={e.id} className="flex items-center gap-1 text-xs">Ticket : <Invoices expense={e} /></span>
+                ))}
                 <button className="flex items-center gap-1 text-xs font-semibold text-terra" onClick={() => cancelBatch(b.id)}><Undo2 size={12} /> Annuler cet achat</button>
               </li>
             ))}
@@ -237,7 +260,11 @@ function CheckRow({
   remain,
   now,
   onNow,
+  paid,
+  onPaid,
 }: {
+  paid: number;
+  onPaid: (v: number) => void;
   bought: number;
   remain: number;
   now: number;
@@ -352,8 +379,11 @@ function CheckRow({
           <span className="text-[11px] font-semibold text-forest">✓ acheté</span>
         )}
       </Td>
-      <Td>{fmtE(r.unitPrice)}</Td>
-      <Td className="font-semibold">{fmtE(now * r.unitPrice)}</Td>
+      <Td>
+        <input type="number" inputMode="decimal" min={0} step={0.01} value={paid} onChange={(e) => onPaid(Number(e.target.value))} aria-label={`Prix payé pour ${r.name}`} className={`w-24 rounded border px-1.5 py-0.5 font-mono text-xs ${paid !== r.unitPrice ? "border-terra font-bold" : "border-rule"}`} />
+        {paid !== r.unitPrice && <div className="text-[10px] text-stone-500">prévu {fmtE(r.unitPrice)}</div>}
+      </Td>
+      <Td className="font-semibold">{fmtE(now * paid)}</Td>
     </tr>
   );
 }

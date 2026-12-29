@@ -1,0 +1,2 @@
+Modèles et textures Poly Haven (CC0) ; fauteuil2, vase : Khronos glTF Sample Assets (CC0) ;
+canape, canape2, plante : Khronos glTF Sample Assets (CC BY 4.0, canapés Wayfair).

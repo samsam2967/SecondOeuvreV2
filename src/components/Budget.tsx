@@ -20,6 +20,9 @@ const fmtDate = (d?: string) => (d ? new Date(d).toLocaleDateString("fr-FR") : "
 
 export function Budget() {
   const { project, calc, addExpense, updateExpense, removeExpense } = useStore();
+  const { setSettings } = useStore();
+  const loanTotal = project.settings.loanTotal ?? 0;
+  const onLoan = (st: string) => project.expenses.filter((e) => e.bankStatus === st).reduce((a, e) => a + e.amount, 0);
   const paid = project.expenses.filter((e) => e.status === "paye").reduce((s, e) => s + e.amount, 0);
   const ordered = project.expenses.filter((e) => e.status === "commande").reduce((s, e) => s + e.amount, 0);
   const planned = project.expenses.filter((e) => e.status === "prevu").reduce((s, e) => s + e.amount, 0);
@@ -34,6 +37,18 @@ export function Budget() {
         title="Budget & dépenses"
         sub="Comparez l'estimé matériaux, ce qui est commandé, ce qui est payé. Exportez un PDF de suivi."
       />
+      <Card>
+        <h2 className="font-display mb-2 text-lg font-bold">Prêt</h2>
+        <label className="text-xs font-semibold">Montant total emprunté (€)
+          <Input type="number" inputMode="decimal" min={0} value={loanTotal || ""} onChange={(e) => setSettings((st) => ({ ...st, loanTotal: Math.max(0, Number(e.target.value)) }))} />
+        </label>
+        <div className="mt-3 grid gap-3 sm:grid-cols-3">
+          <Stat label="Restant sur le prêt" value={fmtE(loanTotal - onLoan("accepte"))} accent="forest" />
+          <Stat label="Accepté (déduit)" value={fmtE(onLoan("accepte"))} accent="gold" />
+          <Stat label="Demandé, en attente" value={fmtE(onLoan("demande"))} accent="navy" />
+        </div>
+        <p className="mt-2 text-xs text-stone-500">Sur chaque dépense, passe le statut de déblocage à « demandé » puis « accepté » : seul l'accepté est déduit.</p>
+      </Card>
       <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Stat label="Estimé matériaux" value={fmtE(calc.costTotal)} hint={`+ ${fmtE(calc.costWithMarginTotal - calc.costTotal)} de marges`} />
         <Stat label="Budget avec marges" value={fmtE(calc.costWithMarginTotal)} accent="forest" />

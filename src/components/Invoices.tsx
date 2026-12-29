@@ -15,7 +15,7 @@ import {
 } from "../utils/supabase";
 import { Btn } from "./ui";
 
-const MAX_BYTES = 15 * 1024 * 1024;
+const MAX_BYTES = 5 * 1024 * 1024;
 
 /** Réduit une photo de facture (max 2000 px, JPEG) pour garder des fichiers légers et lisibles. */
 async function shrinkImage(file: File): Promise<{ blob: Blob; mime: string; ext: string }> {
@@ -202,7 +202,7 @@ export function Invoices({ expense }: { expense: Expense }) {
                     <Upload size={14} /> {busy ? "Envoi…" : "Ajouter des factures"}
                   </Btn>
                   <p className="mt-2 text-[11px] leading-relaxed text-stone-400">
-                    Photos (JPG, PNG…) ou PDF, 15 Mo maximum. Les photos sont allégées automatiquement.
+                    Photos (JPG, PNG…) ou PDF, 5 Mo maximum. Les photos sont allégées automatiquement.
                   </p>
                 </div>
                 <ul className="min-h-0 flex-1 space-y-1 overflow-auto px-3 pb-3">

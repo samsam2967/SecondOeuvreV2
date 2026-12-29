@@ -1,3 +1,4 @@
+import { ISOLANTS } from "../data/catalogs";
 import { ExternalLink, ImagePlus, Link2, Plus, Trash2 } from "lucide-react";
 import { PLAQUE_INFO, POSTS } from "../data/catalogs";
 import { getPriceLabels } from "../data/priceLabels";
@@ -131,6 +132,7 @@ export function Materiaux() {
         </button>
       </div>
 
+      {post === "isolation" && (<IsolantsTable items={S.isolants?.length ? S.isolants : ISOLANTS} onChange={(isolants) => setSettings({ ...S, isolants })} />)}
       {post === "isolants" ? (
         <IsolantsTable
           items={S.isolants}

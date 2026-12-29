@@ -121,6 +121,8 @@ export interface Pt {
 }
 
 export interface RoomElec {
+  /** Quantités reprises du schéma électrique (calculé, jamais saisi). */
+  fromPlan?: boolean;
   override: boolean;
   prises: number;
   interrupteurs: number;
@@ -314,6 +316,8 @@ export interface Floor {
   partitions: Partition[];
   /** Éléments électriques posés sur le plan de cet étage (outil « Plan électrique »). */
   elecDevices?: ElecDevice[];
+  ledStrips?: import("./utils/elecExtra").LedStrip[];
+  elecNotes?: import("./utils/elecExtra").ElecNote[];
   /** Éléments VMC posés sur le plan de cet étage (outil « Plan des gaines VMC »). */
   vmcDevices?: VmcDevice[];
   /** Appareils sanitaires, nourrices, chute… posés sur le plan de cet étage (outil « Plan de plomberie »). */
@@ -679,14 +683,22 @@ export interface Settings {
   quincaillerie: QuincaillerieSettings;
   isolants: IsolantProduct[];
   shoppingSelection: Record<string, boolean>;
+  /** Montant total du prêt emprunté. */
+  loanTotal?: number;
+  /** Meubles placés dans le Studio 3D. */
+  studio?: import("./components/Studio3D").StudioItem[];
   /** Épaisseur du mur porteur (brique ou parpaing) dessiné sur le plan, en mm. */
   briqueMm?: number;
   /** Quantité que l'on compte acheter maintenant, par ligne (absent = tout ce qui reste). */
   shoppingNow?: Record<string, number>;
   /** Quantité déjà achetée, par ligne. */
   shoppingBought?: Record<string, number>;
+  /** Prix unitaire réellement payé, saisi avant de valider un achat. */
+  shoppingPaid?: Record<string, number>;
+  /** Total réellement dépensé par ligne. */
+  shoppingSpent?: Record<string, number>;
   /** Historique des achats validés (pour les annuler et suivre le budget). */
-  shoppingBatches?: { id: string; date: string; lines: { key: string; qty: number }[]; amount: number; expenseIds: string[] }[];
+  shoppingBatches?: { id: string; date: string; lines: { key: string; qty: number; price?: number }[]; amount: number; expenseIds: string[] }[];
   /** Liens d'achat : clé `mat:post:priceKey` (Matériaux) ou lineKey (ligne précise). */
   productLinks: Record<string, string>;
   /** Matériaux personnalisés (page Matériaux), par poste. */
@@ -783,6 +795,8 @@ export interface RoomSurfaces {
 }
 
 export type PageId =
+  | "recherche"
+  | "studio"
   | "dashboard"
   | "plans"
   | "placo"

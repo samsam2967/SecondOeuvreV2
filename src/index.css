@@ -134,3 +134,30 @@ input[type="number"]::-webkit-inner-spin-button { opacity: 0.4; }
   .no-print { display: none !important; }
   body::before { display: none; }
 }
+
+[data-fold] > :first-child { cursor: pointer; }
+[data-fold] > :first-child::after { content: "▾ replier"; display: block; font-size: 11px; opacity: .55; }
+[data-fold][data-closed] > :first-child { margin-bottom: 0; }
+[data-fold][data-closed] > :first-child::after { content: "▸ ouvrir"; }
+[data-fold][data-closed] > :not(:first-child) { display: none; }
+[data-fold] { scroll-margin-top: 70px; }
+.plan-full { position: fixed !important; inset: 0; z-index: 55; background: #fff; overflow: auto !important; padding: 8px 8px 130px; }
+.hide-legend [data-legend] { display: none !important; }
+main { padding-bottom: 6rem !important; }
+@media (max-width: 640px) {
+  main .paper-card { padding: .85rem; }
+  main h1 { font-size: 1.5rem; }
+  main h1 + p { display: none; }
+  main input, main select, main textarea { font-size: 16px; }
+}
+
+@media (max-width: 1023px) {
+  main { padding-bottom: 11rem !important; }
+  html.show-tools main [data-toolbar] { display: flex !important; flex-wrap: wrap; align-content: flex-start; position: fixed !important; left: 8px; right: 8px; top: auto !important; bottom: 150px; max-height: 38vh; overflow: auto; z-index: 58; margin: 0; padding: 10px; background: #fff; border: 1px solid #999; border-radius: 14px; box-shadow: 0 6px 24px rgba(0,0,0,.25); }
+}
+[data-palette] { max-height: calc(100% - 24px); overflow-y: auto; }
+@media (max-width: 1023px) { main .grid > * { min-width: 0; } }
+@media (max-width: 1023px) {
+  html:not(.show-tools) main [data-options] { display: none !important; }
+  html.show-tools main [data-toolbar] { bottom: 165px; }
+}

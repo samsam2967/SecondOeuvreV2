@@ -1,3 +1,4 @@
+import { useKept } from "../utils/nav";
 import { useRef, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { ISOLANTS } from "../data/catalogs";
@@ -14,7 +15,7 @@ type Drag = { kind: "coll"; id: string } | { kind: "excl"; roomId: string; id: s
 /** Plan du plancher chauffant : pièces chauffées, isolant du sol, zones non chauffées et collecteurs déplaçables (visibles en 3D). */
 export function HeatPlan() {
   const { project, updateFloor, updateRoom } = useStore();
-  const [floorId, setFloorId] = useState(project.floors[0]?.id ?? "");
+  const [floorId, setFloorId] = useKept("HeatPlan.floorId", project.floors[0]?.id ?? "");
   const floor = project.floors.find((f) => f.id === floorId) ?? project.floors[0];
   const svg = useRef<SVGSVGElement>(null);
   const [drag, setDrag] = useState<Drag>(null);
@@ -67,7 +68,7 @@ export function HeatPlan() {
           </Select>
         )}
       </div>
-      <p className="mb-2 text-xs text-stone-500">
+      <p data-legend className="mb-2 text-xs text-stone-500">
         Vert = pièce chauffée, gris = non chauffée. Glisse un collecteur <b>C</b> ou une zone hachurée pour les déplacer : conduits de départ (rouge) et de retour (bleu) et tubes se redessinent dans la vue 3D. Surface chauffée : <b>{heatedM2.toFixed(1).replace(".", ",")} m²</b>.
       </p>
       <svg
@@ -137,7 +138,7 @@ export function HeatPlan() {
           </g>
         ))}
       </svg>
-      <div className="mt-2 flex flex-wrap items-center gap-2">
+      <div data-toolbar className="mt-2 flex flex-wrap items-center gap-2">
         <Btn variant="ghost" onClick={() => setColl([...colls.map((c) => ({ id: c.id.startsWith("auto:") ? uid() : c.id, x: c.x, y: c.y })), { id: uid(), x: colls[0] ? colls[0].x + 30 : 60, y: colls[0] ? colls[0].y + 30 : 60 }])}>
           <Plus size={14} /> Collecteur
         </Btn>

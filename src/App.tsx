@@ -1,3 +1,8 @@
+import { Studio3D } from "./components/Studio3D";
+import { Box } from "lucide-react";
+import { Search } from "lucide-react";
+import { Recherche } from "./components/Recherche";
+import { ChantierUx } from "./components/ChantierUx";
 import { useEffect, useState } from "react";
 import {
   BookOpen,
@@ -72,11 +77,13 @@ import {
 } from "./utils/supabase";
 
 const NAV: { id: PageId; label: string; icon: typeof House; group: string }[] = [
+  { id: "recherche", label: "Rechercher", icon: Search, group: "Chantier" },
   { id: "dashboard", label: "Tableau de bord", icon: LayoutDashboard, group: "Chantier" },
   { id: "plans", label: "Plans & pièces", icon: Map, group: "Chantier" },
   { id: "placo", label: "Placo & cloisons", icon: BrickWall, group: "Postes" },
   { id: "isolation", label: "Isolation", icon: Layers, group: "Postes" },
   { id: "electricite", label: "Électricité", icon: Plug, group: "Postes" },
+  { id: "studio", label: "Studio 3D", icon: Box, group: "Chantier" },
   { id: "planelec", label: "Plan électrique", icon: Cable, group: "Postes" },
   { id: "sanitaire", label: "Sanitaire", icon: Droplets, group: "Postes" },
   { id: "planplomb", label: "Plan de plomberie", icon: Pipette, group: "Postes" },
@@ -371,6 +378,7 @@ function Shell() {
         <ErrorBoundary resetKey={page} onUndo={undo} onHome={() => setPage("dashboard")}>
           <Page />
         </ErrorBoundary>
+        <ChantierUx page={page} />
       </main>
     </div>
   );
@@ -395,8 +403,12 @@ function Page() {
       return <PostPage post={page} />;
     case "courses":
       return <Shopping />;
+    case "recherche":
+      return <Recherche pages={NAV} />;
     case "recap":
       return <RecapPieces />;
+    case "studio":
+      return <Studio3D />;
     case "planelec":
       return <ElecPlan />;
     case "calepinage":
